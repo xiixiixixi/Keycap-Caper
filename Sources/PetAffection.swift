@@ -171,7 +171,11 @@ final class PetAffection {
             pose.tilt = -0.13 * t * movement
             pose.lift = -7 * t * movement
             pose.blink = 0.95 * t
-        case .raccoon, .otter, .rascal:
+        case .rascal:
+            // Leave the key name visible between the plush paws.
+            pose.leftToe = CGPoint(x: 133 + 3 * t, y: 51 + 29 * t)
+            pose.rightToe = CGPoint(x: 182 + 2 * t, y: 51 + 29 * t)
+        case .raccoon, .otter:
             pose.leftToe = CGPoint(x: 133 + 18 * t, y: 51 + 20 * t)
             pose.rightToe = CGPoint(x: 182 - 13 * t, y: 51 + 20 * t)
             pose.tilt = 0.045 * t * movement
@@ -232,7 +236,8 @@ final class PetAffection {
         case .rabbit: offset = CGVector(dx: 17, dy: -14)
         case .giraffe: offset = CGVector(dx: 18, dy: -19)
         case .cat where c.isPillow: offset = CGVector(dx: 17, dy: -43)
-        case .otter, .raccoon, .rascal: return CGPoint(x: 160, y: 72)
+        case .rascal: return CGPoint(x: 160, y: 91)
+        case .otter, .raccoon: return CGPoint(x: 160, y: 72)
         case .cat, .redPanda: return CGPoint(x: 196, y: 72)
         }
         return CatArt.faceSpot(offsetFromEyes: offset, character: c.pet, reach: mouseReach, reaction: pose)

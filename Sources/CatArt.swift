@@ -17,8 +17,8 @@ enum CatArt {
     private static let kittenSkin = kitten.map { PortraitSkin(image: $0, frame: kittenRect, neck: PortraitMotion.neck(for: .cat)) }
 
     static func eyeCenter(mouseReach: CGFloat, character: PetCharacter = .cat, perched: Bool = false) -> CGPoint {
+        if character == .rascal { return perched ? CGPoint(x: 153, y: 98) : PlushArt.eyes }
         let eye = restEyeCenter(character)
-        if perched && character == .rascal { return eye.applying(RascalTravelPose(perched: true, phase: nil).body) }
         return eye.applying(PortraitMotion(neck: PortraitMotion.neck(for: character), reach: mouseReach).head)
     }
 
@@ -48,6 +48,12 @@ enum CatArt {
         underPaws: ((CGContext) -> Void)? = nil, overPaws: ((CGContext) -> Void)? = nil,
         deskOpacity: CGFloat = 1
     ) {
+        // The trick book and accessibility silhouette use the same art as the desk.
+        if character == .rascal {
+            let index = leftPress > 0 ? 52 : (rightPress > 0 ? 60 : PlushPlate.eyes(x: gaze.dx, y: gaze.dy, blink: blink))
+            PlushArt.draw(PlushPlate(.desk, index), in: context)
+            return
+        }
         context.saveGState()
         defer { context.restoreGState() }
         context.setLineJoin(.round)

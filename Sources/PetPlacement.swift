@@ -4,10 +4,10 @@ import AppKit
 enum PetShelf {
     static let deskBody = CGRect(x: 62, y: 15, width: 201, height: 223)
     // Include the open box on the desk and the tail hanging below the window.
-    static let rascalDeskBody = CGRect(x: 72, y: 15, width: 204, height: 218)
-    static let walkingBody = CGRect(x: 13, y: 10, width: 292, height: 225)
-    static let denBody = CGRect(x: 10, y: 3, width: 305, height: 239)
-    static let readingBody = CGRect(x: 77, y: 11, width: 195, height: 215)
+    static let rascalDeskBody = CGRect(x: 47, y: 12, width: 226, height: 215)
+    static let walkingBody = CGRect(x: 5, y: 10, width: 310, height: 217)
+    static let denBody = rascalDeskBody
+    static let readingBody = CGRect(x: 64, y: 5, width: 212, height: 188)
     static let pawLine: CGFloat = 60
 
     static func area(for rect: CGRect, in screens: [CGRect]) -> CGRect? {
@@ -176,6 +176,10 @@ final class PetPlacement {
     }
 
     private func stopWalk() {
+        if let walk, let phase = view.walkPhase, !dragging {
+            let x = walk.start.x + (walk.finish.x - walk.start.x) * PlushMotion.travel(phase)
+            moveDesk(to: CGPoint(x: x, y: walk.start.y))
+        }
         walk = nil
         if view.walkPhase != nil { view.walkPhase = nil }
     }
@@ -261,17 +265,19 @@ final class PetPlacement {
     private func startWalk(at time: TimeInterval) {
         scheduleWalk()
         let body = PetShelf.walkingBody
-        let start = clampedDesk(panel.frame.origin, fitting: body)
+        let start = clampedDesk(panel.frame.origin)
         guard let screen = PetShelf.area(for: body.offsetBy(dx: start.x, dy: start.y), in: screens) else { return }
         let left = start.x + body.minX - screen.minX, right = screen.maxX - start.x - body.maxX
         let direction: CGFloat = min(left, right) > 160 ? (Bool.random() ? 1 : -1) : (right > left ? 1 : -1)
-        let target = PetShelf.clamp(CGPoint(x: start.x + direction * .random(in: 82...154),
-                                             y: start.y + .random(in: -34...34)), body: body, to: screen)
-        let distance = hypot(target.x - start.x, target.y - start.y)
-        guard distance > 12 else { return }
+        // The full-body animation already travels 82 points across its transparent canvas.
+        // Keep that canvas stationary so the cap and planted feet stay fixed on the desktop.
+        let middle = PetShelf.clamp(CGPoint(x: start.x + 41 * direction, y: start.y), body: body, to: screen)
+        let from = CGPoint(x: middle.x - 41 * direction, y: middle.y)
+        let target = CGPoint(x: middle.x + 41 * direction, y: middle.y)
         if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion { place(at: target); return }
-        walk = Walk(start: start, finish: target, born: time, duration: Double(distance) / 58)
-        view.walkPhase = target.x < start.x ? -CGFloat.zero : .zero
+        place(at: middle)
+        walk = Walk(start: from, finish: target, born: time, duration: 5)
+        view.walkPhase = direction < 0 ? -CGFloat.zero : .zero
     }
 
     func tick(at time: TimeInterval, allowTravel: Bool) {
@@ -297,11 +303,7 @@ final class PetPlacement {
                 return
             }
             let t = min(1, max(0, (time - walk.born) / walk.duration))
-            let ease = t * t * (3 - 2 * t)
-            place(at: CGPoint(x: (walk.start.x + (walk.finish.x - walk.start.x) * ease).rounded(),
-                              y: (walk.start.y + (walk.finish.y - walk.start.y) * ease).rounded()))
-            let cadence = CGFloat(ease * walk.duration * 2.7 * 2 * .pi).truncatingRemainder(dividingBy: 2 * .pi)
-            view.walkPhase = walk.finish.x < walk.start.x ? -cadence : cadence
+            view.walkPhase = walk.finish.x < walk.start.x ? -t : t
             if t >= 1 { stopWalk() }
             return
         }

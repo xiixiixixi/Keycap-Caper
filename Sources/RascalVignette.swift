@@ -50,14 +50,14 @@ struct RascalVignette {
 
     let kind: Kind
     private let start: TimeInterval
-    private var boxCatch: (time: TimeInterval, pose: Pose)?
+    private var boxCatch: (time: TimeInterval, phase: CGFloat)?
 
     var endsAt: TimeInterval {
         boxCatch.map { $0.time + 3.12 } ?? (start + kind.duration)
     }
 
     var stillTime: TimeInterval {
-        boxCatch.map { $0.time + (endsAt - $0.time) * 0.28 } ?? (start + kind.duration * 0.5)
+        start + kind.duration * (kind == .box ? 0.17 : 0.5)
     }
 
     init(_ kind: Kind, at time: TimeInterval) {
@@ -69,8 +69,8 @@ struct RascalVignette {
     mutating func catchInBox(at now: TimeInterval, reducedMotion: Bool = false) -> Bool {
         guard kind == .box, now >= start, now < endsAt else { return false }
         if boxCatch != nil { return true }
-        guard let held = pose(at: reducedMotion ? stillTime : now), (0.39...0.76).contains(held.phase) else { return false }
-        boxCatch = (now, held)
+        guard !reducedMotion, let held = pose(at: now), held.phase < 0.43 || held.phase > 0.64 else { return false }
+        boxCatch = (now, held.phase)
         return true
     }
 
@@ -83,114 +83,13 @@ struct RascalVignette {
         var rotation: CGFloat = 0
         // A prop's mechanical state: folded paper, bell travel, lifted lid, etc.
         var action: CGFloat = 0
-        var denOffset = CGVector.zero
-        var denOcclusion: CGFloat = 0
-        var deskOpacity: CGFloat = 1
-
         func drawBehindPaws(in c: CGContext) {
             if kind != .box { RascalProps.draw(self, foreground:false, in:c) }
         }
-        func drawForeground(in c: CGContext) {
-            if kind != .box { RascalProps.draw(self, foreground:true, in:c) }
-        }
-
-        /// Stage the near panel in front of the cat and the opening behind it.
-        /// Only the cat changes position. The carton never leaves its support.
-        func drawInDen(in c: CGContext, cat: (CGFloat) -> Void) {
-            guard kind == .box else { cat(1); return }
-            RascalProps.carton(in:c, front:false, opacity:alpha)
-            c.saveGState()
-            let opening = RascalProps.denFloor + (RascalProps.denRim-RascalProps.denFloor)*denOcclusion
-            let lowerLimit = -64 + (opening + 64)*alpha
-            c.clip(to: CGRect(x:0,y:lowerLimit,width:CatArt.size.width,height:CatArt.size.height-lowerLimit))
-            c.translateBy(x:denOffset.dx,y:denOffset.dy)
-            cat(deskOpacity)
-            c.restoreGState()
-            RascalProps.carton(in:c, front:true, opacity:alpha)
-        }
-
         func world(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
             CGPoint(x: origin.x + x * cos(rotation) - y * sin(rotation),
                     y: origin.y + x * sin(rotation) + y * cos(rotation))
         }
-    }
-
-    private func box(at t: CGFloat) -> Pose {
-        func up(_ a: CGFloat, _ b: CGFloat) -> CGFloat { Self.ramp(t,a,b) }
-        func beat(_ a: CGFloat, _ b: CGFloat, _ c: CGFloat, _ d: CGFloat) -> CGFloat {
-            up(a,b) * (1-up(c,d))
-        }
-        // Cut to the little set on a blink. A translucent cardboard wall
-        // would show the cat's feet through solid paper during a crossfade.
-        let stage: CGFloat = (0.157..<0.909).contains(t) ? 1 : 0
-        let approachFromLeft = beat(0.085,0.193,0.286,0.477)
-        let sniff = beat(0.171,0.235,0.268,0.323)
-        let spring = beat(0.263,0.328,0.35,0.413)
-        let enter = beat(0.30,0.462,0.761,0.874)
-        let nested = beat(0.368,0.49,0.741,0.852)
-        let peek = beat(0.50,0.60,0.67,0.73)
-        let exitLeft = beat(0.75,0.849,0.865,0.942)
-        let land = beat(0.781,0.817,0.835,0.877)
-        var pose = Pose(kind:.box, phase:t, alpha:stage)
-        pose.deskOpacity = 1 - beat(0,0.085,0.944,1)
-        pose.denOffset = CGVector(dx:-69*approachFromLeft + 18*enter + 4*sniff - 3*peek - 61*exitLeft,
-                                  dy:-5*sniff + 11*spring - 65*nested + 9*peek + 9*land)
-        pose.denOcclusion = beat(0.335,0.47,0.745,0.855)
-        pose.affection.tailTuck = beat(0.258,0.400,0.750,0.876)
-        pose.affection.lift = -2.5*sniff
-        pose.affection.tilt = -0.13*sniff + 0.075*peek
-        let look = beat(0.085,0.162,0.84,0.93)
-        if look > 0 {
-            pose.affection.gaze = CGVector(dx:(0.92 - 1.66*up(0.46,0.55) + 1.26*up(0.61,0.71))*look,
-                                          dy:(-0.88 + 1.41*nested)*look)
-        }
-        pose.affection.blink = max(0.90*beat(0.143,0.157,0.16,0.174),
-                                   0.75*beat(0.26,0.28,0.29,0.31),
-                                   0.85*beat(0.896,0.909,0.913,0.929))
-        // Test the left corner with one paw while the hind feet stay outside.
-        // Once the weight passes over the lip the short foreleg folds back in.
-        let hook = beat(0.167,0.262,0.355,0.484)
-        let follow = beat(0.276,0.366,0.383,0.474)
-        let floor = 19 + 32*pose.deskOpacity
-        let sidestep = beat(0.085,0.100,0.176,0.193)
-        let footfall = sin(.pi * 4 * up(0.085,0.193))
-        let leftFoot = max(0,footfall)*sidestep
-        let rightFoot = max(0,-footfall)*sidestep
-        pose.affection.rightToe = CGPoint(x:182 + 15*hook + 4*rightFoot,
-                                          y:floor + (RascalProps.denRim + 4 - pose.denOffset.dy - floor)*hook + 5*rightFoot)
-        pose.affection.leftToe = CGPoint(x:133 + 7*follow - 4*leftFoot,
-                                         y:floor + 52*follow + 5*leftFoot)
-        return pose
-    }
-
-    private func caughtBox(_ held: Pose, progress t: CGFloat) -> Pose {
-        let duck = Self.ramp(t,0.065,0.21)
-        let reappear = Self.ramp(t,0.34,0.60)
-        let out = Self.ramp(t,0.70,0.85)
-        var pose = Pose(kind:.box, phase:held.phase, alpha:t < 0.909 ? 1 : 0)
-        let hiddenY: CGFloat = -151
-        let sneakY: CGFloat = -59
-        let exitLeft = Self.ramp(t,0.71,0.845)*(1-Self.ramp(t,0.865,0.942))
-        let dip = held.denOffset.dy + (hiddenY-held.denOffset.dy)*duck
-        pose.denOffset = CGVector(dx:(held.denOffset.dx - 4*reappear)*(1-out) - 61*exitLeft,
-                                  dy:(dip + (sneakY-hiddenY)*reappear)*(1-out))
-        pose.denOcclusion = (held.denOcclusion + (1-held.denOcclusion)*duck)*(1-out)
-        pose.deskOpacity = Self.ramp(t,0.944,1)
-        pose.affection = held.affection
-        let floor = 19 + 32*pose.deskOpacity
-        if let toe = held.affection.leftToe { pose.affection.leftToe = CGPoint(x:toe.x+(133-toe.x)*duck,y:toe.y+(floor-toe.y)*duck) }
-        if let toe = held.affection.rightToe { pose.affection.rightToe = CGPoint(x:toe.x+(182-toe.x)*duck,y:toe.y+(floor-toe.y)*duck) }
-        pose.affection.tailTuck = (held.affection.tailTuck + (1-held.affection.tailTuck)*duck)*(1-out)
-        pose.affection.lift *= 1-duck
-        pose.affection.tilt = (held.affection.tilt*(1-duck) + 0.09*reappear)*(1-out)
-        let look = held.affection.gaze ?? .zero
-        let side: CGFloat = look.dx < 0 ? 0.86 : -0.86
-        let watch = Self.ramp(t,0.01,0.085)
-        pose.affection.gaze = out >= 1 ? nil : CGVector(dx:(look.dx+(side-look.dx)*watch)*(1-out),
-                                                       dy:(look.dy+(0.70-look.dy)*duck)*(1-out))
-        pose.affection.blink = max(held.affection.blink*(1-duck),
-                                   0.85*Self.ramp(t,0.896,0.909)*(1-Self.ramp(t,0.913,0.929)))
-        return pose
     }
 
     static func ramp(_ t: CGFloat, _ a: CGFloat, _ b: CGFloat) -> CGFloat {
@@ -202,7 +101,12 @@ struct RascalVignette {
         let t = CGFloat((time-start)/kind.duration)
         guard t >= 0, time < endsAt else { return nil }
         if let caught = boxCatch, time >= caught.time {
-            return caughtBox(caught.pose, progress: CGFloat((time - caught.time)/(endsAt - caught.time)))
+            // Duck from whichever peek was clicked, hold below the rim, then look out again.
+            let u = CGFloat((time - caught.time) / (endsAt - caught.time))
+            let hide = Self.ramp(u, 0, 0.24)
+            let peek = Self.ramp(u, 0.41, 0.94)
+            let phase = caught.phase + (0.54 - caught.phase) * hide + 0.46 * peek
+            return Pose(kind: .box, phase: phase, alpha: 1)
         }
         func up(_ a: CGFloat, _ b: CGFloat) -> CGFloat { Self.ramp(t,a,b) }
         func beat(_ a: CGFloat, _ b: CGFloat, _ c: CGFloat, _ d: CGFloat) -> CGFloat {
@@ -296,7 +200,7 @@ struct RascalVignette {
             blink = 0.68*beat(0.50,0.53,0.54,0.60)
             tilt = -0.1+0.16*up(0.56,0.74)
         case .box:
-            return box(at: t)
+            return p
         case .gum:
             let inflate = up(0.15,0.61), pop = up(0.615,0.63)
             p.origin = pt(159,130); p.action = inflate*(1-pop)

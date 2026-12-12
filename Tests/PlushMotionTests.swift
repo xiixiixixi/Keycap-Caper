@@ -5,52 +5,57 @@ import Foundation
 struct PlushMotionTests {
     static func main() {
         var pet = PlushMotion()
+        var tempo = TypingTempo()
         var t = 0.0
-        var seen: [Int] = []
-        var heard: [Int] = []
-        pet.begin(5, all: true, now: t)
-        for tick in 0..<1600 {
-            t = Double(tick) / 36
-            let frame = pet.advance(t)
-            if seen.last != frame.scene { seen.append(frame.scene) }
-            if let i = pet.beat { heard.append(i) }
-            precondition((0..<(frame.scene == 0 ? 111 : 150)).contains(frame.index))
+        func tap(_ right: Bool = false, _ interval: Double = 0.1) {
+            t += interval
+            tempo.strike(right: right, at: t)
+            pet.tap(right, urgency: tempo.pose(at: t).urgency, at: t)
         }
-        precondition(seen == PlushMotion.order + [0])
-        precondition(heard == Array(PlushMotion.beats.indices))
-        func type(_ count: Int, interval: Double) {
-            for i in 0..<count {
-                t += interval
-                pet.tap(i.isMultiple(of: 2), now: t)
-                _ = pet.advance(t)
+        func plate(_ dt: Double = 0, mouse: Bool = false, reduced: Bool = false) -> PlushPlate {
+            pet.desk(at: t + dt, eyes: 22, usingMouse: mouse, reduced: reduced)
+        }
+        precondition(plate() == PlushPlate(.desk, 22))
+        precondition(PlushPlate.eyes(x: -1, y: 1, blink: 0) == 0)
+        precondition(PlushPlate.eyes(x: 1, y: -1, blink: 0) == 44)
+        precondition(PlushPlate.eyes(x: 1, y: 1, blink: 1) == 49)
+        tap()
+        precondition(plate(0.065).index == 52)
+        tap(true)
+        precondition(plate(0.065).index == 60)
+        for i in 0..<11 { tap(i.isMultiple(of: 2)) }
+        precondition(plate(0.05).pose == .rush)
+        precondition(plate(0.42).pose == .pant)
+        precondition(plate(0.46, reduced: true).pose == .desk)
+        precondition(plate(0.5, mouse: true) == PlushPlate(.desk, 88))
+        precondition(plate(1.2, mouse: true).pose == .mouse)
+        precondition(pet.desk(at: t + 1.25, eyes: 0, usingMouse: true, reduced: false).index == 0)
+        precondition(pet.desk(at: t + 1.28, eyes: 44, usingMouse: true, reduced: false).index == 44)
+        precondition(pet.desk(at: t + 1.31, eyes: 44, usingMouse: true, reduced: false, press: 1).index == 134)
+        precondition(pet.desk(at: t + 1.34, eyes: 49, usingMouse: true, reduced: false).index == 149)
+        precondition(!pet.recovering(at: t + 1.2))
+        t += 2
+        for _ in 0..<14 { tap() }
+        for _ in 0..<14 { tap(true, 0.29) }
+        precondition(plate(0.05).pose == .desk && plate(0.48).pose == .desk)
+        for _ in 0..<14 { tap() }
+        precondition(plate(0.5).pose == .pant && plate(5.33).pose == .desk)
+        tap(false, 5.4)
+        precondition(plate().pose == .desk)
+        precondition(PlushMotion.travel(0) == 0 && PlushMotion.travel(-1) == 1)
+        precondition(PlushMotion.travel(0.4) == PlushMotion.travel(-0.6))
+        for i in 1...150 {
+            let a = CGFloat(i - 1) / 150
+            let b = CGFloat(i) / 150
+            precondition(PlushMotion.travel(a) <= PlushMotion.travel(b))
+            for pose in [PlushPlate.Pose.rush, .pant, .theft, .mouse, .pounce, .reading, .box, .firefly] {
+                let sample = PlushPlate.animated(pose, progress: b)
+                precondition((0...149).contains(sample.index))
             }
         }
-        type(10, interval: 0.1)
-        precondition(pet.advance(t + 0.05).scene == 1)
-        type(12, interval: 0.28)
-        precondition(pet.advance(t + 0.05).scene == 0)
-        precondition(pet.advance(t + 0.4).scene == 0)
-        t += 1
-        type(11, interval: 0.1)
-        precondition(pet.advance(t + 0.45).scene == 3)
-        pet.point(10, moved: true, now: t + 0.48)
-        precondition(pet.advance(t + 0.48) == PlushPlate(scene: 0, index: 76))
-        t += 1
-        type(11, interval: 0.095)
-        precondition(pet.advance(t + 0.36).scene == 3)
-        pet.point(31, moved: true, now: t + 0.37, wheel: true)
-        precondition(pet.advance(t + 0.37) == PlushPlate(scene: 0, index: 97))
-        t += 1
-        type(10, interval: 0.1)
-        precondition(pet.advance(t + 0.45).scene == 3)
-        pet.tap(false, now: t + 0.46)
-        precondition(pet.advance(t + 0.49).scene == 0)
-        pet.begin(5, now: t + 1)
-        pet.pause(now: t + 1)
-        let still = pet.advance(t + 2)
-        precondition(pet.advance(t + 4) == still)
-        pet.next(now: t + 4)
-        precondition(pet.scene == 1 && !pet.paused)
-        print("All eight scenes, tempo, mouse, wheel and playback checks passed.")
+        let d = PlushMotion.onWindow(elapsed: 5, scrollAge: 0.23, down: true, reduced: false)
+        let u = PlushMotion.onWindow(elapsed: 5, scrollAge: 0.23, down: false, reduced: false)
+        precondition(d.pose == .reading && u.pose == .reading && d.index != u.index)
+        print("Desktop, paws, tempo, panting, mouse, travel and window tests passed.")
     }
 }

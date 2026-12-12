@@ -15,6 +15,7 @@ final class DeskScene {
         var grip: CGFloat = 0
         var leftGrip: CGFloat = 0
         var rascalCap: RascalKeycap?
+        var stolenKeyProgress: Double?
         var capOpacity: CGFloat = 1
         var lean: CGFloat = 0
         var bodyLift: CGFloat = 0
@@ -283,6 +284,16 @@ final class DeskScene {
         let socket = Self.socket
         let rest = Self.rest
         var f = Frame(kind: .theft)
+        if character == .rascal {
+            // Reverse the reach if caught before the cap is raised.
+            let normal = min(1, age / 6.1)
+            if let caughtAge {
+                let release = ease((caughtAge - 0.16) / 1.18)
+                f.stolenKeyProgress = normal < 0.5 ? normal * (1 - release) : normal + (1 - normal) * release
+            } else {
+                f.stolenKeyProgress = normal
+            }
+        }
         let reach = ease((age - 0.67) / 0.78) * (1 - ease((age - 5.35) / 0.58))
         let brace = window(age, 0.39, 4.94, 0.40)
         let pry = window(age, 1.28, 1.76, 0.20)
