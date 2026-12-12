@@ -16,8 +16,9 @@ enum CatArt {
 
     private static let kittenSkin = kitten.map { PortraitSkin(image: $0, frame: kittenRect, neck: PortraitMotion.neck(for: .cat)) }
 
-    static func eyeCenter(mouseReach: CGFloat, character: PetCharacter = .cat) -> CGPoint {
+    static func eyeCenter(mouseReach: CGFloat, character: PetCharacter = .cat, perched: Bool = false) -> CGPoint {
         let eye = restEyeCenter(character)
+        if perched && character == .rascal { return eye.applying(RascalTravelPose(perched: true, phase: nil).body) }
         return eye.applying(PortraitMotion(neck: PortraitMotion.neck(for: character), reach: mouseReach).head)
     }
 
@@ -42,9 +43,10 @@ enum CatArt {
         mouseReach: CGFloat = 0, mouseOffset: CGVector = .zero, mousePress: CGFloat = 0,
         wheel: MouseWheelMotion.Pose = .init(), character: PetCharacter = .cat, scene: DeskScene.Frame? = nil,
         affection: PetAffectionPose = .neutral, life: CGFloat = 0, typingWeight: CGFloat = 0,
-        tempo: TypingTempo.Pose = .init(),
+        tempo: TypingTempo.Pose = .init(), perched: Bool = false, readingScroll: CGFloat = 0, walkPhase: CGFloat? = nil,
         leftOrigin: CGPoint? = nil, rightOrigin: CGPoint? = nil,
-        underPaws: ((CGContext) -> Void)? = nil
+        underPaws: ((CGContext) -> Void)? = nil, overPaws: ((CGContext) -> Void)? = nil,
+        deskOpacity: CGFloat = 1
     ) {
         context.saveGState()
         defer { context.restoreGState() }
@@ -52,9 +54,11 @@ enum CatArt {
         context.setLineCap(.round)
         context.interpolationQuality = .high
 
-        let reach = min(1, max(0, mouseReach))
+        let travel = character == .rascal && (perched || walkPhase != nil)
+            ? RascalTravelPose(perched: perched, phase: walkPhase, scroll: readingScroll) : nil
+        let reach = travel == nil ? min(1, max(0, mouseReach)) : 0
         let rig = PortraitMotion(neck: PortraitMotion.neck(for: character), reach: reach, scene: scene,
-                                 affection: affection, life: life, weight: typingWeight, tempo: tempo)
+                                 affection: affection, life: life, weight: typingWeight, tempo: tempo, pantingCat: character == .rascal)
         let glance = abs(wheel.travel) * reach * 0.24
         let mouseGaze = CGVector(dx: gaze.dx + (-0.7 - gaze.dx) * glance, dy: gaze.dy + (-0.85 - gaze.dy) * glance)
         // Both eyes lead the next stroke while the head follows the weight of the last one.
@@ -62,10 +66,59 @@ enum CatArt {
         let typingGaze = CGVector(dx: mouseGaze.dx + (0.50 * tempo.lean - mouseGaze.dx) * intent,
                                   dy: mouseGaze.dy + (-1 - mouseGaze.dy) * intent)
         let gaze = scene?.gaze ?? affection.gaze ?? typingGaze
-        let blink = max(blink, affection.blink, min(1, 0.88 * tempo.rest + 0.28 * tempo.exhale))
+        let sleepy = character == .rascal ? 0 : tempo.rest
+        let blink = max(blink, affection.blink, character == .rascal ? 0 : min(1, 0.88 * sleepy + 0.28 * tempo.exhale))
         let portrait = CompanionPortrait.forCharacter(character)
+        let anatomy = character == .rascal ? RascalAnatomy.shared : nil
+        let desk = min(1, max(0, deskOpacity))
+        let stride = character == .rascal ? RascalStride.shared : nil
+        let standing: CGFloat = stride == nil || perched ? 0 : (walkPhase == nil ? 1 - desk : 1)
+
+        func layer(_ opacity: CGFloat, paint: () -> Void) {
+            guard opacity > 0 else { return }
+            if opacity == 1 { paint(); return }
+            context.saveGState()
+            context.setAlpha(opacity)
+            context.beginTransparencyLayer(auxiliaryInfo: nil)
+            paint()
+            context.endTransparencyLayer()
+            context.restoreGState()
+        }
+
         if let portrait {
-            portrait.drawBody(in: context, gaze: gaze, blink: blink, motion: rig, focus: intent, tired: tempo.rest)
+            if stride == nil || walkPhase == nil { travel?.drawShadow(in: context) }
+            if let anatomy {
+                context.saveGState()
+                context.concatenate(travel?.body ?? .identity)
+                anatomy.drawTail(in: context, perched: perched, standing: standing, phase: walkPhase,
+                                 life: life, gaze: gaze, effort: intent, tuck: affection.tailTuck)
+                context.restoreGState()
+            }
+            let seatedCoat = standing == 0 ? 1 : max(0, (desk - 0.62) / 0.38) * (walkPhase == nil ? 1 : 0)
+            layer(seatedCoat) {
+                context.saveGState()
+                if perched { context.clip(to: CGRect(x: 0, y: RascalTravelPose.ledge, width: size.width, height: size.height)) }
+                context.concatenate(travel?.body ?? .identity)
+                if standing == 0 { anatomy?.drawHindquarters(in: context, deskOpacity: desk) }
+                portrait.drawBody(in: context, gaze: gaze, blink: blink, motion: rig, focus: intent, tired: sleepy, pant: tempo.pant)
+                context.restoreGState()
+            }
+            if standing > 0 {
+                context.saveGState()
+                context.concatenate(travel?.body ?? .identity)
+                stride?.draw(in:context, phase:walkPhase, left:affection.leftToe,
+                             right:affection.rightToe, desk:desk)
+                context.restoreGState()
+            }
+            // Both stances use precisely the same head. Keep it solid as the
+            // cat leaves the keys and the lower body turns onto four paws.
+            if standing > 0 {
+                context.saveGState()
+                context.concatenate(travel?.body ?? .identity)
+                portrait.drawBody(in: context, gaze: gaze, blink: blink, motion: rig, focus: intent,
+                                  tired: sleepy, pant: tempo.pant, standing: true)
+                context.restoreGState()
+            }
         } else if let kittenSkin {
             kittenSkin.draw(in: context, motion: rig)
             context.saveGState()
@@ -75,33 +128,51 @@ enum CatArt {
         }
 
         let pressure = keyIndex == leftKey ? leftPress : rightPress
-        PetKeyboard.draw(in: context, activeKey: keyIndex, hiddenKey: scene?.hiddenKey, pressure: pressure)
         let mouse = CGPoint(x: 83.5 + 0.35 * mouseOffset.dx, y: 55.5 + 0.50 * mouseOffset.dy)
-        drawMouse(in: context, at: mouse, press: mousePress, turn: wheel.turn)
+        if travel == nil, desk > 0 {
+            context.saveGState()
+            if desk < 1 {
+                context.setAlpha(desk)
+                context.beginTransparencyLayer(auxiliaryInfo: nil)
+            }
+            PetKeyboard.draw(in: context, activeKey: keyIndex, hiddenKey: scene?.hiddenKey, pressure: pressure)
+            drawMouse(in: context, at: mouse, press: mousePress, turn: wheel.turn)
+            if desk < 1 { context.endTransparencyLayer() }
+            context.restoreGState()
+        }
 
-        var left = keyContact(rest: affection.leftToe ?? typingPerch(right: false, rest: tempo.rest),
+        func restingToe(right: Bool) -> CGPoint {
+            let keyboard = typingPerch(right: right, rest: tempo.rest)
+            return CGPoint(x: keyboard.x, y: 19 + desk * (keyboard.y - 19))
+        }
+        var left = keyContact(rest: affection.leftToe ?? restingToe(right: false),
                               key: leftKey, press: leftPress, origin: leftOrigin)
-        var right = keyContact(rest: affection.rightToe ?? typingPerch(right: true, rest: tempo.rest),
+        var right = keyContact(rest: affection.rightToe ?? restingToe(right: true),
                                key: rightKey, press: rightPress, origin: rightOrigin)
-        left.y += typingLift(tempo.leftLift)
-        right.y += typingLift(tempo.rightLift)
+        let settle = character == .rascal ? tempo.wristSettle : 0
+        left.y += typingLift(tempo.leftLift) - 1.4 * settle
+        right.y += typingLift(tempo.rightLift) - 1.1 * settle
         right = scene?.rightToe ?? right
         let mouseToe = CGPoint(x: mouse.x + 0.5 + 2.7 * wheel.contact + 1.6 * wheel.lift,
                                y: mouse.y - 1 - mousePress * 1.9 + 0.8 * wheel.contact - 6.0 * wheel.travel + 2 * wheel.lift)
         let movingToe = scene?.leftToe ?? CGPoint(x: left.x + (mouseToe.x - left.x) * reach,
                                 y: left.y + (mouseToe.y - left.y) * reach + sin(.pi * reach) * 5)
-        for tip in [right, movingToe] where tip.y < 63 {
+        let leftTip = travel.map { affection.leftToe ?? $0.left } ?? movingToe
+        if let travel { right = affection.rightToe ?? travel.right }
+        for tip in [right, leftTip] where travel == nil && desk > 0 && tip.y < 63 {
             let contact = max(0, min(1, (64 - tip.y) / 18))
-            context.setFillColor(CGColor(gray: 0.08, alpha: 0.045 + contact * 0.06))
+            context.setFillColor(CGColor(gray: 0.08, alpha: (0.045 + contact * 0.06) * desk))
             context.fillEllipse(in: CGRect(x: tip.x - 7.2, y: tip.y - 2.5, width: 14.4, height: 3.8))
         }
-        let rightShoulder = rig.map(CGPoint(x: 185, y: 84))
-        let leftShoulder = rig.map(CGPoint(x: 127, y: 84))
+        let poseTransform = travel?.body ?? .identity
+        let pant = character == .rascal ? tempo.pant : 0
+        let rightShoulder = rig.map(CGPoint(x: 185, y: 84 + 3.8 * pant - settle)).applying(poseTransform)
+        let leftShoulder = rig.map(CGPoint(x: 127, y: 84 + 4.05 * pant - 0.8 * settle)).applying(poseTransform)
         func paws(_ layer: PortraitLimb.Layer) {
             if let portrait {
                 portrait.drawPaw(in: context, toe: right, shoulder: rightShoulder, side: 1,
                                  hold: scene?.grip ?? 0, layer: layer)
-                portrait.drawPaw(in: context, toe: movingToe, shoulder: leftShoulder, side: -1,
+                portrait.drawPaw(in: context, toe: leftTip, shoulder: leftShoulder, side: -1,
                                  hold: scene?.leftGrip ?? 0, layer: layer)
             } else {
                 kittenLimb?.draw(in: context, shoulder: rightShoulder, toe: right, side: 1, grip: 0, gripImage: nil, hoof: false, layer: layer)
@@ -111,11 +182,13 @@ enum CatArt {
         // She wraps her paws around the trophy's sides. The wrists are behind
         // the cap, with just the curved fingertips visible over its face.
         let holdingCap = scene?.rascalCap != nil
-        if holdingCap { paws(.arm) }
+        let deskPaws = standing == 0 ? 1 : max(0,(desk-0.84)/0.16) * (walkPhase == nil ? 1:0)
+        if holdingCap { layer(deskPaws) { paws(.arm) } }
         scene?.draw(in: context)
         underPaws?(context)
-        paws(holdingCap ? .fingers : .complete)
+        layer(deskPaws) { paws(holdingCap ? .fingers : .complete) }
         scene?.drawForeground(in: context)
+        overPaws?(context)
     }
 
     static func typingLift(_ amount: CGFloat) -> CGFloat { 17 * amount }

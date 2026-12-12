@@ -48,6 +48,8 @@ final class CompanionPortrait {
 
     let eyeCenter: CGPoint
     private let skin: PortraitSkin
+    private let standingHead: PortraitSkin?
+    private let jaw: RascalJaw?
     private let hoof: Bool
     private let grip: CGImage?
     private let eyes: [PortraitEye]
@@ -57,15 +59,18 @@ final class CompanionPortrait {
         guard let url = Bundle.main.url(forResource: asset, withExtension: "png"),
               let source = CGImageSourceCreateWithURL(url as CFURL, nil),
               let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { return nil }
-        self.skin = PortraitSkin(image: image, frame: frame, neck: PortraitMotion.neck(for: character))
+        let anatomy = character == .rascal ? RascalAnatomy.shared : nil
+        self.skin = PortraitSkin(image: anatomy?.featherChest(image) ?? image, frame: frame, neck: PortraitMotion.neck(for: character))
+        standingHead = anatomy.map { PortraitSkin(image:$0.headAndCollar(image),frame:frame,neck:PortraitMotion.neck(for:character)) }
         self.hoof = hoof
         self.grip = Self.loadGrip(for: character)
         let sourceScale = CGFloat(image.width) / Self.artSize
         let toSource = CGAffineTransform(scaleX: sourceScale, y: sourceScale)
+        jaw = character == .rascal ? RascalJaw(image: image, frame: frame) : nil
         let gripWrist = character == .rascal ? CGVector(dx: 7, dy: 13) : nil
         guard let furPatch = image.cropping(to: fur.applying(toSource).integral),
               let eyelid = image.cropping(to: lidFur.applying(toSource).integral),
-              let paw = Self.paintPaw(fur: furPatch, hoof: hoof),
+              let paw = anatomy?.forepaw ?? Self.paintPaw(fur: furPatch, hoof: hoof),
               let limb = PortraitLimb(fur: furPatch, straightPaw: paw, gripWrist: gripWrist) else { return nil }
         self.limb = limb
         let targetScale = frame.width / Self.artSize
@@ -85,10 +90,12 @@ final class CompanionPortrait {
                             y: frame.maxY - midpoint.y * targetScale)
     }
 
-    func drawBody(in c: CGContext, gaze: CGVector, blink: CGFloat, motion: PortraitMotion, focus: CGFloat = 0, tired: CGFloat = 0) {
-        skin.draw(in: c, motion: motion)
+    func drawBody(in c: CGContext, gaze: CGVector, blink: CGFloat, motion: PortraitMotion, focus: CGFloat = 0, tired: CGFloat = 0, pant: CGFloat = 0, standing: Bool = false) {
+        let coat = standing ? (standingHead ?? skin) : skin
+        coat.draw(in: c, motion: motion)
         c.saveGState()
         c.concatenate(motion.head)
+        if pant > 0 { jaw?.draw(in: c, amount: pant) }
         for (i, eye) in eyes.enumerated() {
             eye.draw(in: c, gaze: gaze, blink: blink, inwardFocus: i == 0 ? focus : -focus, tired: tired)
         }

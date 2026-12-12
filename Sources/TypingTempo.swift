@@ -10,6 +10,8 @@ struct TypingTempo {
         var rightLift: CGFloat = 0
         var rest: CGFloat = 0
         var exhale: CGFloat = 0
+        var pant: CGFloat = 0
+        var wristSettle: CGFloat = 0
     }
 
     private var lastStroke: TimeInterval?
@@ -63,9 +65,19 @@ struct TypingTempo {
         let tired = Self.ease((energy - 0.20) / 0.56) * Self.ease((age - 0.25) / 0.46)
             * (1 - Self.ease((age - 2.00) / 1.25))
         let exhale = tired * sin(.pi * Self.ease((age - 0.38) / 1.80))
+        // One long release and two shorter breaths; the paws settle a fraction
+        // later than the jaw. A new keystroke resets the entire envelope.
+        let effort = Self.ease((energy - 0.20) / 0.56)
+        func recovery(_ time: CGFloat) -> CGFloat {
+            let first = Self.ease((time - 0.20) / 0.22) * (1 - Self.ease((time - 0.47) / 0.45))
+            let second = Self.ease((time - 0.93) / 0.26) * (1 - Self.ease((time - 1.23) / 0.42))
+            let last = Self.ease((time - 1.75) / 0.32) * (1 - Self.ease((time - 2.15) / 0.67))
+            return effort * (first + 0.72 * second + 0.45 * last)
+        }
+        let pant = recovery(age)
         return Pose(urgency: hurry, impact: hit, lean: rightStroke > leftStroke ? hit : -hit,
                     leftLift: lift(since: leftStroke), rightLift: lift(since: rightStroke),
-                    rest: tired, exhale: exhale)
+                    rest: tired, exhale: exhale, pant: pant, wristSettle: recovery(age - 0.095))
     }
 
     private static func ease(_ value: CGFloat) -> CGFloat {

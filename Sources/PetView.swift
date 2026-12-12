@@ -35,6 +35,34 @@ final class PetView: NSView {
     private var previewActor: PetCharacter?
     private var actor: PetCharacter { previewActor ?? character }
     var onEchoTap: ((String, Int, Float) -> Void)?
+    var onDragStart: (() -> Void)?
+    var onDragEnd: (() -> Void)?
+    var onReturnToDesk: (() -> Void)?
+    var onContextMenu: ((NSEvent) -> Void)?
+    private var pointerStart: (mouse: CGPoint, origin: CGPoint)?
+    private var draggingPet = false
+    var isTrackingPetPointer: Bool { pointerStart != nil }
+    private var hitMask: PetHitMask?
+    private let pixelProbe = PetPixelProbe()
+    private var artworkScale: CGFloat = 1
+    private var vignette: RascalVignette?
+    var isPlayingInBox: Bool { vignette?.kind == .box }
+    private var decks: [RascalVignette.Trigger: [RascalVignette.Kind]] = [:]
+    private var nextStory = ProcessInfo.processInfo.systemUptime + 21
+    private var pageTurn: CGFloat = 0
+    private var lastPageTurn = -TimeInterval.infinity
+    private var lastClickPlay = -TimeInterval.infinity
+    var perched = false {
+        didSet {
+            guard oldValue != perched else { return }
+            clearKeyFeedback()
+            lastPageTurn = -.infinity
+            nextStory = ProcessInfo.processInfo.systemUptime + (perched ? 8 : 20)
+        }
+    }
+    var walkPhase: CGFloat? {
+        didSet { if walkPhase != oldValue { needsDisplay = true } }
+    }
     private var lastTick: TimeInterval?
     private var slipLookUntil: TimeInterval = 0
     private var slipGaze = CGVector.zero
@@ -103,6 +131,9 @@ final class PetView: NSView {
                physical: Bool = false, mahjong: Bool = false, typingStroke: Bool = false) {
         let code = keyCode ?? PetKeyboard.code(forDemoLabel: label)
         if physical {
+            if perched || walkPhase != nil { onReturnToDesk?() }
+            vignette = nil
+            nextStory = now + 24
             slipLookUntil = 0
             previewActor = nil
             let canDeal = mahjong && !moving && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
@@ -168,6 +199,8 @@ final class PetView: NSView {
     }
 
     private func resetPlay() {
+        vignette = nil
+        nextStory = ProcessInfo.processInfo.systemUptime + 20
         tempo = TypingTempo()
         leftSpeed = 0
         rightSpeed = 0
@@ -190,6 +223,19 @@ final class PetView: NSView {
         guard !moving, combo == nil, down.isFinite, abs(down) > 0.01,
               !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
         tempo = TypingTempo()
+        if perched {
+            let carry = pageTurn * CGFloat(exp(-max(0, now - lastPageTurn) * 6))
+            pageTurn = min(1, max(-1, carry + down / 35))
+            lastPageTurn = now
+            needsDisplay = true
+            return
+        }
+        if walkPhase != nil { onReturnToDesk?() }
+        if vignette != nil {
+            vignette = nil
+            previewActor = nil
+        }
+        nextStory = now + 18
         deskScene.scroll(down: down, character: actor, at: now)
         if deskScene.frame(at: now)?.leftToe == nil {
             wheel.scroll(down: down, at: now)
@@ -201,6 +247,7 @@ final class PetView: NSView {
     }
 
     func preview(_ play: PetPlay, at now: TimeInterval) {
+        if perched || walkPhase != nil { onReturnToDesk?() }
         clearKeyFeedback()
         switch play {
         case .theft:
@@ -229,11 +276,50 @@ final class PetView: NSView {
         needsDisplay = true
     }
 
+    func isBusyForTravel(at now: TimeInterval) -> Bool {
+        moving || isTrackingPetPointer || vignette != nil || combo != nil ||
+        deskScene.frame(at: now) != nil || affection.isActive || echo.isPlaying ||
+        tempo.takesPriority(at: now) || now - lastKeyPress < 1.2 || now - wheel.lastInput < 0.7
+    }
+
+    func playVignette(_ kind: RascalVignette.Kind, at now: TimeInterval) {
+        guard !KeyboardInput.isSecureInput else { return }
+        if walkPhase != nil || (perched && kind == .box) { onReturnToDesk?() }
+        clearKeyFeedback()
+        if character != .rascal { previewActor = .rascal }
+        let story = RascalVignette(kind, at: now)
+        vignette = story
+        nextStory = story.endsAt + Double.random(in: 23...42)
+        needsDisplay = true
+    }
+
+    private func nextVignette(_ trigger: RascalVignette.Trigger, at now: TimeInterval) {
+        var deck = decks[trigger] ?? []
+        if deck.isEmpty { deck = RascalVignette.Kind.allCases.filter { $0.trigger == trigger }.shuffled() }
+        guard let kind = deck.popLast() else { return }
+        decks[trigger] = deck
+        playVignette(kind, at: now)
+    }
+
     private func updatePlay(cursor: CGPoint, eyes: CGPoint, at now: TimeInterval) {
         guard !moving, combo == nil else { return }
         if let lastTick, now - lastTick > 2 { resetPlay() }
         lastTick = now
         let reduced = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        if let story = vignette {
+            needsDisplay = true
+            if now < story.endsAt { return }
+            vignette = nil
+            previewActor = nil
+        }
+        if walkPhase != nil { return }
+        if perched {
+            if now - lastPageTurn < 0.9 { needsDisplay = true }
+            if !reduced && now >= nextStory && !isTrackingPetPointer {
+                nextVignette(.reading, at: now)
+            }
+            return
+        }
         let wasPerforming = deskScene.frame(at: now) != nil || previewActor != nil
         let inReach = hypot(cursor.x - eyes.x, cursor.y - eyes.y) < 95
         deskScene.update(character: actor, cursorNear: inReach,
@@ -253,6 +339,10 @@ final class PetView: NSView {
             needsDisplay = true
         }
         if affection.isPetting { echo.cancel() }
+        if actor == .rascal && !reduced && now >= nextStory && !inReach && !isBusyForTravel(at: now) {
+            nextVignette(.idle, at: now)
+            return
+        }
         if let beat = echo.nextTap(at: now) {
             if beat.isSlip {
                 slipGaze = CGVector(dx: PetKeyboard.usesScreenRightPaw(for: beat.keyCode, rightHand: beat.rightHand) ? 0.55 : -0.55, dy: -1)
@@ -272,7 +362,7 @@ final class PetView: NSView {
             if now - effect.born >= ComboArt.duration { combo = nil }
             needsDisplay = true
         }
-        let eyes = CatArt.eyeCenter(mouseReach: mouseReach, character: actor)
+        let eyes = CatArt.eyeCenter(mouseReach: mouseReach, character: actor, perched: perched)
         if allowPlay {
             let local = convert(window.convertPoint(fromScreen: cursor), from: nil)
             updatePlay(cursor: local, eyes: eyes, at: now)
@@ -378,31 +468,11 @@ final class PetView: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
         guard let context = NSGraphicsContext.current?.cgContext else { return }
+        let unit = context.convertToDeviceSpace(CGSize(width: 1, height: 0))
+        artworkScale = max(1, hypot(unit.width, unit.height))
         context.clear(bounds)
         let now = ProcessInfo.processInfo.systemUptime
-        let leftAge = now - lastLeftPress
-        let rightAge = now - lastRightPress
-        let pose = affection.pose(at: now)
-        let scene = deskScene.frame(at: now)
-        let performance = reducedMotion || scene != nil || combo != nil ? TypingTempo.Pose() : tempo.pose(at: now)
-        let weight = reducedMotion ? 0 : pawAmount(rightAge - 0.012, speed: rightSpeed) - pawAmount(leftAge - 0.012, speed: leftSpeed)
-        CatArt.draw(
-            in: context,
-            gaze: now < slipLookUntil ? slipGaze : gaze,
-            blink: blink,
-            leftPress: pawAmount(leftAge, speed: leftSpeed),
-            rightPress: pawAmount(rightAge, speed: rightSpeed),
-            keyIndex: now - lastKeyPress < 0.15 ? keyIndex : nil,
-            leftKey: leftKey,
-            rightKey: rightKey,
-            mouseReach: mouseReach,
-            mouseOffset: mouseOffset,
-            mousePress: mousePress, wheel: reducedMotion ? .init() : wheel.pose(at: now),
-            character: actor, scene: scene, affection: pose, life: breath, typingWeight: weight, tempo: performance,
-            leftOrigin: leftAge < downstroke(speed: leftSpeed) ? leftStart : nil,
-            rightOrigin: rightAge < downstroke(speed: rightSpeed) ? rightStart : nil,
-            underPaws: { self.affection.drawBubble(in: $0, at: now, mouseReach: self.mouseReach, layer: .beforePaws) }
-        )
+        drawPet(in: context, at: now)
         for bubble in bubbles {
             PetBubbleArt.draw(label: bubble.label, lane: bubble.lane, age: now - bubble.born, in: context)
         }
@@ -420,12 +490,105 @@ final class PetView: NSView {
         }
     }
 
-    override func mouseDown(with event: NSEvent) {
-        guard moving else { return }
-        window?.performDrag(with: event)
+    private func drawPet(in context: CGContext, at now: TimeInterval) {
+        let leftAge = now - lastLeftPress
+        let rightAge = now - lastRightPress
+        let story = vignette.flatMap { $0.pose(at: reducedMotion ? $0.stillTime : now) }
+        let pose = story?.affection ?? affection.pose(at: now)
+        let scene = deskScene.frame(at: now)
+        let performance = reducedMotion || scene != nil || combo != nil ? TypingTempo.Pose() : tempo.pose(at: now)
+        let weight = reducedMotion ? 0 : pawAmount(rightAge - 0.012, speed: rightSpeed) - pawAmount(leftAge - 0.012, speed: leftSpeed)
+        func drawCat(deskOpacity: CGFloat) {
+            CatArt.draw(
+                in: context,
+                gaze: now < slipLookUntil ? slipGaze : gaze,
+                blink: blink,
+                leftPress: pawAmount(leftAge, speed: leftSpeed),
+                rightPress: pawAmount(rightAge, speed: rightSpeed),
+                keyIndex: now - lastKeyPress < 0.15 ? keyIndex : nil,
+                leftKey: leftKey,
+                rightKey: rightKey,
+                mouseReach: story == nil ? mouseReach : 0,
+                mouseOffset: mouseOffset,
+                mousePress: mousePress, wheel: reducedMotion ? .init() : wheel.pose(at: now),
+                character: actor, scene: scene, affection: pose, life: breath, typingWeight: weight, tempo: performance,
+                perched: perched, readingScroll: pageTurn * CGFloat(exp(-max(0, now - lastPageTurn) * 5.5)), walkPhase: walkPhase,
+                leftOrigin: leftAge < downstroke(speed: leftSpeed) ? leftStart : nil,
+                rightOrigin: rightAge < downstroke(speed: rightSpeed) ? rightStart : nil,
+                underPaws: { c in
+                    story?.drawBehindPaws(in: c)
+                    self.affection.drawBubble(in: c, at: now, mouseReach: self.mouseReach, layer: .beforePaws)
+                },
+                overPaws: { story?.drawForeground(in: $0) },
+                deskOpacity: deskOpacity
+            )
+        }
+        if let story, story.kind == .box {
+            story.drawInDen(in:context, cat:drawCat)
+        } else {
+            drawCat(deskOpacity:1)
+        }
     }
 
-    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { moving }
+    func isPetPoint(_ local: CGPoint) -> Bool {
+        if moving { return bounds.contains(local) }
+        guard bounds.contains(local) else { return false }
+        if actor == .rascal, let pixelProbe {
+            let now = ProcessInfo.processInfo.systemUptime
+            return pixelProbe.contains(local, scale: artworkScale) { drawPet(in: $0, at: now) }
+        }
+        let walking = walkPhase != nil
+        if hitMask?.character != actor || hitMask?.perched != perched || hitMask?.walking != walking {
+            hitMask = PetHitMask(character: actor, perched: perched, walking: walking)
+        }
+        return hitMask?.contains(local) ?? false
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        guard let window, isPetPoint(convert(event.locationInWindow, from: nil)) else { return }
+        if event.modifierFlags.contains(.control) { onContextMenu?(event); return }
+        pointerStart = (window.convertPoint(toScreen: event.locationInWindow), window.frame.origin)
+        draggingPet = false
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard let window, let start = pointerStart else { return }
+        let mouse = window.convertPoint(toScreen: event.locationInWindow)
+        let dx = mouse.x - start.mouse.x, dy = mouse.y - start.mouse.y
+        if !draggingPet {
+            guard hypot(dx, dy) >= 3 else { return }
+            draggingPet = true
+            clearKeyFeedback()
+            onDragStart?()
+        }
+        window.setFrameOrigin(CGPoint(x: start.origin.x + dx, y: start.origin.y + dy))
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        guard pointerStart != nil else { return }
+        pointerStart = nil
+        if draggingPet {
+            draggingPet = false
+            onDragEnd?()
+            return
+        }
+        let now = ProcessInfo.processInfo.systemUptime
+        guard !moving, !KeyboardInput.isSecureInput, now - lastClickPlay > 0.35 else { return }
+        lastClickPlay = now
+        if let story = vignette, story.kind == .box, now < story.endsAt {
+            if vignette?.catchInBox(at: now, reducedMotion: reducedMotion) == true { needsDisplay = true }
+            return
+        }
+        if actor == .rascal { nextVignette(.click, at: now) }
+        else { preview(.petting, at: now) }
+    }
+
+    override func rightMouseDown(with event: NSEvent) {
+        guard isPetPoint(convert(event.locationInWindow, from: nil)) else { return }
+        onContextMenu?(event)
+    }
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
     private func downstroke(speed: CGFloat) -> TimeInterval { 0.035 - 0.012 * speed }
 

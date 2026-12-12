@@ -22,9 +22,13 @@ mkdir -p -- "$app/Contents/MacOS" "$app/Contents/Resources" "$app/Contents/Helpe
 
 cp -X -- "$project_dir/Info.plist" "$app/Contents/Info.plist"
 for artwork in Kitten Rascal Pickles Pipkin Periscope Bandit Paprika Pebble \
-    DeskEsc DeskSlipper DeskBobber DeskTile RaccoonGrip OtterGrip RascalGrip StashPouch YarnBall; do
+    DeskEsc DeskSlipper DeskBobber DeskTile RaccoonGrip OtterGrip RascalGrip \
+    RascalAnatomy RascalAnatomyWalk RascalBox StashPouch YarnBall; do
     cp -X -- "$project_dir/Art/$artwork.png" "$app/Contents/Resources/"
 done
+mkdir -p -- "$app/Contents/Resources/Plush"
+cp -X -- "$project_dir"/Art/Plush/*.webp "$app/Contents/Resources/Plush/"
+
 cp -X -- "$project_dir/Branding/UpdatePublicKey.txt" "$app/Contents/Resources/"
 iconset="$staging_dir/AppIcon.iconset"
 mkdir "$iconset"

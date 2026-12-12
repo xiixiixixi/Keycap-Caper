@@ -7,6 +7,7 @@ struct PetAffectionPose {
     var gaze: CGVector?
     var leftToe: CGPoint?
     var rightToe: CGPoint?
+    var tailTuck: CGFloat = 0
     static let neutral = PetAffectionPose()
 }
 
