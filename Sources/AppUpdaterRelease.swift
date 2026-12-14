@@ -102,6 +102,43 @@ private final class CaperDownloadPolicy: NSObject, URLSessionDownloadDelegate, @
 }
 
 enum CaperUpdateFiles {
+    private static let repository = "xiixiixixi/Keycap-Caper"
+    static let official = URL(string: "https://github.com/\(repository)/releases/latest/download/latest.json")!
+
+    // Only the official channel may switch to GitHub's release API. The public
+    // asset ID is a route, never a substitute for the publisher's signature.
+    private static func asset(named name: String, tag: String? = nil) async throws -> URL {
+        struct Entry: Decodable {
+            struct Asset: Decodable { let id: Int64; let name: String }
+            let assets: [Asset]
+        }
+        let api = URL(string: "https://api.github.com/repos/\(repository)/releases/")!
+        let temp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: temp) }
+        let path = tag.map { "tags/" + $0 } ?? "latest"
+        try await fetch(api.appendingPathComponent(path), to: temp, limit: 512 * 1024)
+        let entry = try JSONDecoder().decode(Entry.self, from: Data(contentsOf: temp))
+        guard let id = entry.assets.first(where: { $0.name == name })?.id, id > 0 else {
+            throw CaperUpdateError("此版本暂无可用的备用下载地址。")
+        }
+        return api.appendingPathComponent("assets/\(id)")
+    }
+
+    private static func tag(for release: CaperRelease) -> String? {
+        guard release.version.range(of: #"^[0-9]+\.[0-9]+(\.[0-9]+)?\z"#, options: .regularExpression) != nil else { return nil }
+        return "v" + release.version + (release.version.split(separator: ".").count == 2 ? ".0" : "")
+    }
+
+    static func backupArchive(for release: CaperRelease, primary: URL) async -> URL? {
+        guard let tag = tag(for: release), primary == pinnedArchive(for: release) else { return nil }
+        return try? await asset(named: release.archive, tag: tag)
+    }
+
+    static func pinnedArchive(for release: CaperRelease) -> URL? {
+        guard let tag = tag(for: release) else { return nil }
+        return URL(string: "https://github.com/\(repository)/releases/download/\(tag)/")?.appendingPathComponent(release.archive)
+    }
+
     static func fetch(_ url: URL, to dest: URL, limit: Int64, progress: @escaping @Sendable (Double) -> Void = { _ in }) async throws {
         let fileManager = FileManager.default
         func ensureSize(_ file: URL) throws {
@@ -117,12 +154,17 @@ enum CaperUpdateFiles {
         } else {
             guard CaperRelease.remoteURL(url.absoluteString) != nil else { throw CaperUpdateError("网络更新源必须使用安全连接。") }
             let config = URLSessionConfiguration.ephemeral
-            config.timeoutIntervalForRequest = 25
-            config.timeoutIntervalForResource = 180
+            config.timeoutIntervalForRequest = 15
+            config.timeoutIntervalForResource = 45
+            config.requestCachePolicy = .reloadIgnoringLocalCacheData
             let session = URLSession(configuration: config)
             defer { session.invalidateAndCancel() }
             let policy = CaperDownloadPolicy(limit: limit, progress: progress)
-            let (file, response) = try await session.download(from: url, delegate: policy)
+            var request = URLRequest(url: url)
+            if url.host == "api.github.com", url.path.contains("/releases/assets/") {
+                request.setValue("application/octet-stream", forHTTPHeaderField: "Accept")
+            }
+            let (file, response) = try await session.download(for: request, delegate: policy)
             guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
                 throw CaperUpdateError("更新服务器没有返回文件，请检查地址或稍后重试。")
             }
@@ -140,13 +182,32 @@ enum CaperUpdateFiles {
         }
         let temp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: temp) }
-        try await fetch(channel, to: temp, limit: 256 * 1024)
+        if channel == official {
+            var request = URLComponents(url: channel, resolvingAgainstBaseURL: false)!
+            request.queryItems = [URLQueryItem(name: "check", value: String(Int(Date().timeIntervalSince1970)))]
+            do {
+                try await fetch(request.url!, to: temp, limit: 256 * 1024)
+            } catch {
+                try Task.checkCancellation()
+                try? FileManager.default.removeItem(at: temp)
+                do {
+                    let backup = try await asset(named: "latest.json")
+                    try await fetch(backup, to: temp, limit: 256 * 1024)
+                } catch {
+                    try Task.checkCancellation()
+                    try? FileManager.default.removeItem(at: temp)
+                    try await fetch(official, to: temp, limit: 256 * 1024)
+                }
+            }
+        } else {
+            try await fetch(channel, to: temp, limit: 256 * 1024)
+        }
         return try CaperRelease.verified(Data(contentsOf: temp), key: key, bundleID: id)
     }
 
     /// The installer takes ownership of this private sibling directory only after it launches.
     static func stage(_ release: CaperRelease, channel: URL, bundle: Bundle = .main,
-                      progress: @escaping @Sendable (Double) -> Void) async throws -> URL {
+                      progress: @escaping @Sendable (CaperDownloadProgress) -> Void) async throws -> URL {
         let fm = FileManager.default
         let destination = bundle.bundleURL
         let parent = destination.deletingLastPathComponent()
@@ -159,7 +220,16 @@ enum CaperUpdateFiles {
         do {
             let zip = stage.appendingPathComponent("update.zip")
             let package = channel.deletingLastPathComponent().appendingPathComponent(release.archive)
-            try await fetch(package, to: zip, limit: 256 * 1024 * 1024, progress: progress)
+            if package.isFileURL {
+                try await fetch(package, to: zip, limit: 256 * 1024 * 1024)
+            } else {
+                var sources = [package]
+                if channel == official, let pinned = pinnedArchive(for: release) {
+                    sources.insert(pinned, at: 0)
+                }
+                try await CaperArchiveDownload().fetch(release, from: sources, to: zip, progress: progress)
+            }
+            try Task.checkCancellation()
             try release.verifyArchive(at: zip)
             // bsdtar's default safe extraction rejects traversal through .. and symlinks.
             try command("/usr/bin/tar", ["-xf", zip.path, "-C", stage.path, "--no-same-owner"])
@@ -184,6 +254,7 @@ enum CaperUpdateFiles {
                 throw CaperUpdateError("更新包缺少适合这台电脑的应用程序。")
             }
             try command("/usr/bin/codesign", ["--verify", "--strict", "--deep", app.path])
+            try Task.checkCancellation()
             return stage
         } catch {
             try? fm.removeItem(at: stage)

@@ -77,7 +77,6 @@ final class DeskScene {
     }
 
     private var action: Action?
-    private var savedStashDepth: CGFloat = 0.5
     private var lastKey: TimeInterval?
     private var theftArmed = false
     private var nextTheft: TimeInterval = 0
@@ -90,7 +89,6 @@ final class DeskScene {
 
     func reset() {
         action = nil
-        savedStashDepth = 0.5
         lastKey = nil
         theftArmed = false
         typedCount = 0
@@ -122,12 +120,11 @@ final class DeskScene {
             case .stash(let current): stash = current
             case .theft:
                 let pose = frame(at: now)
-                stash = KeycapStash(at: now, depth: pose?.rascalCap == nil ? savedStashDepth : 0, continuing: pose)
-            case nil: stash = KeycapStash(at: now, depth: savedStashDepth)
+                stash = KeycapStash(at: now, continuing: pose)
+            case nil: stash = KeycapStash(at: now)
             default: return
             }
             stash.scroll(down: distance, at: now)
-            savedStashDepth = stash.target
             action = .stash(stash)
             return
         }
@@ -173,7 +170,7 @@ final class DeskScene {
     func preview(_ kind: Kind, character: PetCharacter = .raccoon, at now: TimeInterval) {
         reset()
         switch kind {
-        case .stash: action = .stash(KeycapStash(at: now, depth: 0, demo: true))
+        case .stash: action = .stash(KeycapStash(at: now, demo: true))
         case .yarn: action = .yarn(RollingYarn(at: now, demo: true))
         case .theft: action = .theft(start: now, caughtAt: nil, character: character)
         case .fishing: action = .fishing(Fishing(born: now, lastScroll: now, demo: true))

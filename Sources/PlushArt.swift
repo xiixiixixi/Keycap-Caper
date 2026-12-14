@@ -53,10 +53,23 @@ enum PlushArt {
         if scene?.hiddenKey == nil { draw(PlushPlate(.props, 55), in: c) }
         c.saveGState()
         c.interpolationQuality = .high
-        let left = contact(scene?.leftToe ?? pose.leftToe, right: false)
-        let right = contact(scene?.rightToe ?? pose.rightToe, right: true)
+        let left = contact(scene?.leftToe ?? pose.leftToe, right: false, aligned: scene?.kind == .stash)
+        let right = contact(scene?.rightToe ?? pose.rightToe, right: true, aligned: scene?.kind == .stash)
         wrist(in: c, right: false, to: left)
         wrist(in: c, right: true, to: right)
+        // Lift the exact orange cap from the desk. Only once it's clear of
+        // the switch do we turn it toward the viewer and reveal its legend.
+        if let scene, scene.kind == .stash, let cap = scene.rascalCap,
+           scene.capOpacity < 1 {
+            c.saveGState()
+            c.translateBy(x: cap.center.x, y: cap.center.y)
+            c.rotate(by: cap.angle)
+            c.scaleBy(x: cap.width / KeycapStash.keyWidth, y: cap.width / KeycapStash.keyWidth)
+            c.translateBy(x: -KeycapStash.socket.x, y: -KeycapStash.socket.y)
+            c.setAlpha(1 - scene.capOpacity)
+            draw(PlushPlate(.props, 55), in: c)
+            c.restoreGState()
+        }
         scene?.draw(in: c)
         prop()
         paw(in: c, right: false, at: left, grip: scene?.leftGrip ?? 0)
@@ -65,7 +78,8 @@ enum PlushArt {
         c.restoreGState()
     }
 
-    private static func contact(_ point: CGPoint?, right: Bool) -> CGPoint {
+    private static func contact(_ point: CGPoint?, right: Bool, aligned: Bool) -> CGPoint {
+        if aligned, let point { return point }
         let rest = CGPoint(x: right ? 182 : 133, y: 51)
         let point = point ?? rest
         let blend = max(0, 1 - hypot(point.x - rest.x, point.y - rest.y) / 25)

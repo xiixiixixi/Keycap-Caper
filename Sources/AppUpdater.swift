@@ -3,7 +3,8 @@ import AppKit
 @MainActor
 final class AppUpdater: NSObject, NSWindowDelegate {
     private let sourceKey = "KeycapCaperUpdateChannel"
-    private let officialChannel = URL(string: "https://github.com/xiixiixixi/Keycap-Caper/releases/latest/download/latest.json")!
+    private let officialChannel = CaperUpdateFiles.official
+    private var installTask: Task<Void, Never>?
     private let status = NSTextField(labelWithString: "")
     private let notes = NSTextView()
     private let progress = NSProgressIndicator()
@@ -164,6 +165,7 @@ final class AppUpdater: NSObject, NSWindowDelegate {
         notes.string = detail
         notes.scrollToBeginningOfDocument(nil)
         primary.title = action
+        primary.keyEquivalent = busy ? "" : "\r"
         primary.isEnabled = !busy
         source.isEnabled = !busy
         window?.standardWindowButton(.closeButton)?.isEnabled = !installing
@@ -173,6 +175,12 @@ final class AppUpdater: NSObject, NSWindowDelegate {
     }
 
     @objc private func performAction() {
+        if let installTask {
+            installTask.cancel()
+            primary.isEnabled = false
+            status.stringValue = "正在暂停…"
+            return
+        }
         guard !busy else { return }
         if let release, let checkedChannel { install(release, from: checkedChannel) }
         else { check() }
@@ -220,30 +228,69 @@ final class AppUpdater: NSObject, NSWindowDelegate {
         }
     }
 
+    private func showDownload(_ update: CaperDownloadProgress) {
+        guard let installTask, !installTask.isCancelled else { return }
+        let mb = Double(update.bytes) / 1_000_000
+        let count = String(format: "%.1f 兆", mb)
+        var label = update.attempt == 0 ? "正在下载" : "第 \(update.attempt) 次重试"
+        var detail = "已下载 " + count
+        if let total = update.total {
+            let fraction = Double(update.bytes) / Double(total)
+            progress.isIndeterminate = false
+            progress.doubleValue = fraction
+            if update.bytes == total {
+                status.stringValue = "下载完成，正在校验和解压…"
+                notes.string = detail + "。\n\n校验成功后，键帽大盗会重新打开。"
+                primary.isEnabled = false
+                primary.title = "正在验证"
+                return
+            }
+            label += "  \(Int(fraction * 100))%"
+            detail += String(format: "，共 %.1f 兆", Double(total) / 1_000_000)
+        } else {
+            progress.isIndeterminate = true
+            progress.startAnimation(nil)
+        }
+        primary.isEnabled = true
+        primary.title = "暂停下载"
+        status.stringValue = label
+        if update.bytesPerSecond > 0 {
+            detail += update.bytesPerSecond >= 1_000_000
+                ? String(format: "，每秒 %.1f 兆", update.bytesPerSecond / 1_000_000)
+                : String(format: "，每秒 %.0f 千字节", update.bytesPerSecond / 1000)
+        }
+        notes.string = detail + "\n\n网络中断时会自动重试。下载并校验成功后，键帽大盗会重新打开。"
+    }
+
     private func install(_ version: CaperRelease, from address: URL) {
         busy = true
         installing = true
         progress.isIndeterminate = true
         display(title: "准备更新至 " + version.version, detail: "正在取得并校验更新包。完成后应用会重新打开。", action: "正在安装")
-        Task { [self] in
+        installTask = Task { [self] in
+            defer { installTask = nil }
             do {
-                let stage = try await CaperUpdateFiles.stage(version, channel: address) { [weak self] fraction in
-                    Task { @MainActor in
-                        guard let self, self.installing else { return }
-                        self.progress.isIndeterminate = false
-                        self.progress.doubleValue = fraction
-                    }
+                let stage = try await CaperUpdateFiles.stage(version, channel: address) { [weak self] update in
+                    Task { @MainActor in self?.showDownload(update) }
                 }
                 let helper = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/CaperUpdateInstaller")
                 let process = Process()
                 process.executableURL = helper
                 process.arguments = [stage.path, String(ProcessInfo.processInfo.processIdentifier), String(build), String(version.build)]
-                do { try process.run() }
+                do { try Task.checkCancellation(); try process.run() }
                 catch { try? FileManager.default.removeItem(at: stage); throw error }
                 NSApplication.shared.terminate(nil)
             } catch {
                 busy = false
                 installing = false
+                if Task.isCancelled {
+                    display(title: "已暂停下载", detail: "点「继续下载」可以接着下载这个版本。", action: "继续下载")
+                    return
+                }
+                if error is URLError {
+                    display(title: "网络连接中断", detail: error.localizedDescription + "\n\n已收到的部分会保留，网络恢复后可以重试。", action: "重试下载")
+                    return
+                }
                 release = nil
                 checkedChannel = nil
                 display(title: "更新未安装", detail: error.localizedDescription, action: "重新检查")
