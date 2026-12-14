@@ -172,9 +172,13 @@ final class PetAffection {
             pose.lift = -7 * t * movement
             pose.blink = 0.95 * t
         case .rascal:
-            // Leave the key name visible between the plush paws.
-            pose.leftToe = CGPoint(x: 133 + 3 * t, y: 51 + 29 * t)
-            pose.rightToe = CGPoint(x: 182 + 2 * t, y: 51 + 29 * t)
+            // Track the incoming label. Open the paws wider for Space and Esc.
+            let fall = Self.smooth((age - 0.50) / 0.66)
+            pose.gaze = CGVector(dx: 0.95 * (1 - fall), dy: 0.15 - fall)
+            let spread: CGFloat = c.label.count > 1 ? 5 : 0
+            let turn = reducedMotion ? 0 : sin(Self.smooth((age - 1.2) / 0.68) * .pi * 2)
+            pose.leftToe = CGPoint(x: 133 + (3 - spread) * t, y: 51 + (29 - turn) * t)
+            pose.rightToe = CGPoint(x: 182 + (2 + spread) * t, y: 51 + (29 + 7 * turn) * t)
         case .raccoon, .otter:
             pose.leftToe = CGPoint(x: 133 + 18 * t, y: 51 + 20 * t)
             pose.rightToe = CGPoint(x: 182 - 13 * t, y: 51 + 20 * t)
@@ -192,13 +196,14 @@ final class PetAffection {
         guard let c = catching else { return }
         let age = CGFloat(now - c.born)
         guard age >= 0, age < CGFloat(c.duration) else { return }
-        let heldInPaws = age >= 1.03 && (c.pet == .raccoon || c.pet == .otter || c.pet == .rascal || c.pet == .redPanda || (c.pet == .cat && !c.isPillow))
+        let heldInPaws = age >= (c.pet == .rascal ? 0.93 : 1.03) &&
+            (c.pet == .raccoon || c.pet == .otter || c.pet == .rascal || c.pet == .redPanda || (c.pet == .cat && !c.isPillow))
         if (layer == .beforePaws && !heldInPaws) || (layer == .afterPaws && heldInPaws) { return }
         if age <= 0.50 {
-            PetBubbleArt.draw(label: c.label, lane: c.lane, age: TimeInterval(age), in: context)
+            PetBubbleArt.draw(label: c.label, lane: c.lane, age: TimeInterval(age), pet: c.pet, in: context)
             return
         }
-        let start = PetBubbleArt.center(lane: c.lane, age: 0.50)
+        let start = PetBubbleArt.center(lane: c.lane, age: 0.50, pet: c.pet)
         let spot = contact(for: c, pose: pose(at: now), mouseReach: mouseReach)
         let fall = Self.smooth((age - 0.50) / 0.66)
         let release = Self.smooth((age - 1.2) / 0.68)
@@ -218,6 +223,12 @@ final class PetAffection {
             stretch += 0.30 * fall
             tilt += 0.17 * fall * motion
         case .otter, .raccoon, .rascal:
+            if c.pet == .rascal {
+                // Drop around the cheek, outside the eyes, before sliding into the paws.
+                let arc = sin(.pi * fall) * motion
+                center.x += 20 * arc
+                center.y -= 20 * arc
+            }
             center.y += sin(release * .pi * 2) * 3 * motion
             tilt += sin(release * .pi * 2) * 0.22 * motion
         case .cat, .redPanda:
@@ -236,7 +247,10 @@ final class PetAffection {
         case .rabbit: offset = CGVector(dx: 17, dy: -14)
         case .giraffe: offset = CGVector(dx: 18, dy: -19)
         case .cat where c.isPillow: offset = CGVector(dx: 17, dy: -43)
-        case .rascal: return CGPoint(x: 160, y: 91)
+        case .rascal:
+            // Lower the label with the paws as it fades.
+            let raised = ((pose.leftToe?.y ?? 51) - 51) / 29
+            return CGPoint(x: 160, y: 73 + 18 * raised)
         case .otter, .raccoon: return CGPoint(x: 160, y: 72)
         case .cat, .redPanda: return CGPoint(x: 196, y: 72)
         }
@@ -245,18 +259,19 @@ final class PetAffection {
 }
 
 enum PetBubbleArt {
-    static func center(lane: Int, age: TimeInterval) -> CGPoint {
+    static func center(lane: Int, age: TimeInterval, pet: PetCharacter) -> CGPoint {
         let progress = CGFloat(min(1, max(0, age / 0.82)))
         let rise = 1 - pow(1 - progress, 2)
         let xs: [CGFloat] = [203, 229, 252, 218]
         let ys: [CGFloat] = [72, 84, 74, 102]
-        return CGPoint(x: xs[lane], y: ys[lane] + 10.5 + 16 * rise)
+        let origin = pet == .rascal ? CGPoint(x: 35, y: 57) : .zero
+        return CGPoint(x: origin.x + xs[lane], y: origin.y + ys[lane] + 10.5 + 16 * rise)
     }
 
-    static func draw(label: String, lane: Int, age: TimeInterval, in context: CGContext) {
+    static func draw(label: String, lane: Int, age: TimeInterval, pet: PetCharacter, in context: CGContext) {
         let progress = CGFloat(min(1, max(0, age / 0.82)))
         let alpha = min(1, 16 * progress, (1 - progress) * 3.6)
-        draw(label: label, center: center(lane: lane, age: age), alpha: alpha, tilt: 0, stretch: 1, in: context)
+        draw(label: label, center: center(lane: lane, age: age, pet: pet), alpha: alpha, tilt: 0, stretch: 1, in: context)
     }
 
     static func draw(label: String, center: CGPoint, alpha: CGFloat, tilt: CGFloat, stretch: CGFloat, in context: CGContext) {

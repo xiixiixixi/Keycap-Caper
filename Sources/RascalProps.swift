@@ -66,6 +66,17 @@ enum RascalProps {
     private static func pt(_ x:CGFloat,_ y:CGFloat)->CGPoint { CGPoint(x:x,y:y) }
     private static func phase(_ t:CGFloat,_ a:CGFloat,_ b:CGFloat)->CGFloat { RascalVignette.ramp(t,a,b) }
 
+    // On the sill the handle pivots in the extended paw. The prints follow the
+    // arc of the lens so each one is actually visible through the glass.
+    static func windowLens(at scan: CGFloat) -> CGPoint {
+        pt(186 - 28*cos(0.9*scan),PetShelf.pawLine - 18 - 28*sin(0.9*scan))
+    }
+
+    private static func trailMark(_ index: Int, _ pose: RascalVignette.Pose) -> CGPoint {
+        if pose.origin.y < PetShelf.pawLine { return windowLens(at: CGFloat(index)/3) }
+        return pt(161+CGFloat(index)*14,70+CGFloat(index%2)*5)
+    }
+
     static func draw(_ pose:RascalVignette.Pose, foreground:Bool, in c:CGContext) {
         guard pose.alpha>0, !foreground, pose.kind != .box else { return }
         c.saveGState()
@@ -82,7 +93,8 @@ enum RascalProps {
                 brush.ellipse(pose.origin.x-18,54,36,4,0xA3C1AC,navy)
             case .magnifier:
                 for i in 0..<4 {
-                    brush.pawPrint(161+CGFloat(i)*14,70+CGFloat(i%2)*5,0.75,0xAE8B67)
+                    let mark = trailMark(i, pose)
+                    brush.pawPrint(mark.x,mark.y,0.75,0xAE8B67)
                 }
             default: break
             }
@@ -343,7 +355,7 @@ enum RascalProps {
     }
 
     private static func magnifier(_ b:Brush,_ pose:RascalVignette.Pose) {
-        b.local(11,-10,-0.70) {
+        b.local(11,-10,0.70) {
             b.box(-2.6,-10.5,5.2,17,2,0xA56B48,ink)
             b.box(-2.8,3,5.6,4,1,gold,ink)
         }
@@ -356,7 +368,8 @@ enum RascalProps {
         let angle=pose.rotation
         let cx=pose.origin.x, cy=pose.origin.y
         for i in 0..<4 {
-            let dx=161+CGFloat(i)*14-cx,dy=70+CGFloat(i%2)*5-cy
+            let mark = trailMark(i, pose)
+            let dx=mark.x-cx,dy=mark.y-cy
             b.pawPrint((dx*cos(angle)+dy*sin(angle))*1.3,(-dx*sin(angle)+dy*cos(angle))*1.3,1.08,0x9B836A)
         }
         b.curve(pt(-8,3),pt(-8,8),pt(-3,9),0xFAF6DF,1.4)

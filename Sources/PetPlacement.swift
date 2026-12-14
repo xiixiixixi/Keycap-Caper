@@ -207,9 +207,9 @@ final class PetPlacement {
     }
 
     func dragStarted() {
-        dragging = true
         deskBeforeBox = nil
         stopWalk()
+        dragging = true
         requestedPerch = false
         // Keep the compact pose under the hand until the drag finishes.
         manuallyLeftWindow = browserID
@@ -269,14 +269,14 @@ final class PetPlacement {
         guard let screen = PetShelf.area(for: body.offsetBy(dx: start.x, dy: start.y), in: screens) else { return }
         let left = start.x + body.minX - screen.minX, right = screen.maxX - start.x - body.maxX
         let direction: CGFloat = min(left, right) > 160 ? (Bool.random() ? 1 : -1) : (right > left ? 1 : -1)
-        // The full-body animation already travels 82 points across its transparent canvas.
-        // Keep that canvas stationary so the cap and planted feet stay fixed on the desktop.
-        let middle = PetShelf.clamp(CGPoint(x: start.x + 41 * direction, y: start.y), body: body, to: screen)
-        let from = CGPoint(x: middle.x - 41 * direction, y: middle.y)
-        let target = CGPoint(x: middle.x + 41 * direction, y: middle.y)
+        // The footage already includes the forward travel. Keep the panel still.
+        let half = PlushMotion.halfStride * direction
+        let middle = PetShelf.clamp(CGPoint(x: start.x + half, y: start.y), body: body, to: screen)
+        let from = CGPoint(x: middle.x - half, y: middle.y)
+        let target = CGPoint(x: middle.x + half, y: middle.y)
         if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion { place(at: target); return }
         place(at: middle)
-        walk = Walk(start: from, finish: target, born: time, duration: 5)
+        walk = Walk(start: from, finish: target, born: time, duration: PlushMotion.walkDuration)
         view.walkPhase = direction < 0 ? -CGFloat.zero : .zero
     }
 

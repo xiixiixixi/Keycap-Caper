@@ -27,13 +27,32 @@ struct PlushMotionTests {
         precondition(plate(0.05).pose == .rush)
         precondition(plate(0.42).pose == .pant)
         precondition(plate(0.46, reduced: true).pose == .desk)
-        precondition(plate(0.5, mouse: true) == PlushPlate(.desk, 88))
-        precondition(plate(1.2, mouse: true).pose == .mouse)
+        precondition(plate(0.5, mouse: true) == PlushPlate(.props, 22))
+        precondition(pet.reach > pet.lean && pet.lean > 0 && pet.reach < 1)
+        precondition(plate(1.2, mouse: true).pose == .props && pet.reach == 1 && pet.lean == 1)
         precondition(pet.desk(at: t + 1.25, eyes: 0, usingMouse: true, reduced: false).index == 0)
         precondition(pet.desk(at: t + 1.28, eyes: 44, usingMouse: true, reduced: false).index == 44)
-        precondition(pet.desk(at: t + 1.31, eyes: 44, usingMouse: true, reduced: false, press: 1).index == 134)
-        precondition(pet.desk(at: t + 1.34, eyes: 49, usingMouse: true, reduced: false).index == 149)
+        precondition(pet.desk(at: t + 1.31, eyes: 44, usingMouse: true, reduced: false, press: 1).index == 44)
+        precondition(pet.desk(at: t + 1.34, eyes: 49, usingMouse: true, reduced: false).index == 49)
         precondition(!pet.recovering(at: t + 1.2))
+        precondition(plate(1.4).pose == .props && pet.reach > 0 && pet.reach < 1)
+        precondition(plate(1.6) == PlushPlate(.desk, 22) && pet.lean == 0 && pet.reach == 0)
+        precondition(plate(1.7, mouse: true, reduced: true) == PlushPlate(.desk, 88))
+        for right in [false, true] {
+            var burst = PlushMotion()
+            let starts = right ? [84, 92, 100, 109, 75] : [79, 88, 96, 105, 71]
+            let ends = right ? [86, 95, 103, 112, 78] : [82, 91, 99, 107, 74]
+            for i in 0..<5 {
+                let time = 2 * Double(i)
+                burst.tap(right, urgency: 1, at: time)
+                func sample(_ age: Double) -> PlushPlate {
+                    burst.desk(at: time + age, eyes: 22, usingMouse: false, reduced: false)
+                }
+                precondition(sample(0) == PlushPlate(.rush, starts[i]))
+                precondition(sample(0.15) == PlushPlate(.rush, ends[i]))
+                precondition(sample(0.17).pose == .pant && sample(0.40).pose == .pant)
+            }
+        }
         t += 2
         for _ in 0..<14 { tap() }
         for _ in 0..<14 { tap(true, 0.29) }
@@ -44,6 +63,17 @@ struct PlushMotionTests {
         precondition(plate().pose == .desk)
         precondition(PlushMotion.travel(0) == 0 && PlushMotion.travel(-1) == 1)
         precondition(PlushMotion.travel(0.4) == PlushMotion.travel(-0.6))
+        precondition(PlushMotion.halfStride == 40)
+        for sign: CGFloat in [-1, 1] {
+            func position(_ seconds: CGFloat) -> CGFloat {
+                238 * PlushMotion.travel(sign * (seconds + 0.25) / PlushMotion.walkDuration)
+            }
+            precondition(position(0) == 0 && position(5) == 238)
+            precondition(abs(position(0.545) - 21) < 0.001)
+            precondition(abs(position(1.41) - 65) < 0.001)
+            precondition(position(1.92) == position(3.23))
+            precondition(abs(position(3.55) - 163) < 0.001)
+        }
         for i in 1...150 {
             let a = CGFloat(i - 1) / 150
             let b = CGFloat(i) / 150
@@ -56,6 +86,24 @@ struct PlushMotionTests {
         let d = PlushMotion.onWindow(elapsed: 5, scrollAge: 0.23, down: true, reduced: false)
         let u = PlushMotion.onWindow(elapsed: 5, scrollAge: 0.23, down: false, reduced: false)
         precondition(d.pose == .reading && u.pose == .reading && d.index != u.index)
+        for i in 0...600 {
+            let time = Double(i) / 30
+            let rest = PlushMotion.onWindow(elapsed: time, scrollAge: .infinity, down: true, reduced: false)
+            precondition((70...80).contains(rest.index))
+            precondition(PlushMotion.onWindow(elapsed: time, scrollAge: 0, down: true, reduced: false) == rest)
+            precondition(PlushMotion.onWindow(elapsed: time, scrollAge: 0.94, down: false, reduced: false) == rest)
+        }
+        for down in [false, true] {
+            var prev = PlushMotion.onWindow(elapsed: 1, scrollAge: 0, down: down, reduced: false)
+            for i in 1...60 {
+                let age = Double(i) / 60
+                let current = PlushMotion.onWindow(elapsed: 1 + age, scrollAge: age, down: down, reduced: false)
+                precondition(abs(current.index - prev.index) <= 3)
+                if i == 24 { precondition(current.index == (down ? 48 : 106)) }
+                precondition(PlushMotion.onWindow(elapsed: 1 + age, scrollAge: age, down: down, reduced: true).index == 0)
+                prev = current
+            }
+        }
         print("Desktop, paws, tempo, panting, mouse, travel and window tests passed.")
     }
 }

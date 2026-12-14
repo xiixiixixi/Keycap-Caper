@@ -55,6 +55,7 @@ final class PetView: NSView {
     private var pageTurn: CGFloat = 0
     private var lastPageTurn = -TimeInterval.infinity
     private var swipeStart = -TimeInterval.infinity
+    private var pendingSwipe: CGFloat?
     private var lastClickPlay = -TimeInterval.infinity
     var perched = false {
         didSet {
@@ -62,7 +63,6 @@ final class PetView: NSView {
             clearKeyFeedback()
             perchedSince = ProcessInfo.processInfo.systemUptime
             lastPageTurn = -.infinity
-            swipeStart = -.infinity
             nextStory = ProcessInfo.processInfo.systemUptime + (perched ? 8 : 20)
         }
     }
@@ -171,6 +171,8 @@ final class PetView: NSView {
         let speed = tempo.pose(at: now).urgency
         if actor == .rascal {
             plush.tap(right, urgency: countsTowardTempo ? speed : 0, at: now)
+            // The input callback can draw before the next tick, just as sound starts.
+            deskPlate = plush.desk(at: now, eyes: 22, usingMouse: false, reduced: reducedMotion)
         }
         if right {
             rightStart = origin
@@ -210,6 +212,8 @@ final class PetView: NSView {
 
     private func resetPlay() {
         vignette = nil
+        pendingSwipe = nil
+        swipeStart = -.infinity
         nextStory = ProcessInfo.processInfo.systemUptime + 20
         tempo = TypingTempo()
         plush = PlushMotion()
@@ -237,11 +241,19 @@ final class PetView: NSView {
         tempo = TypingTempo()
         plush = PlushMotion()
         if perched {
-            // A trackpad sends many events during one stroke. Let the paw finish its swipe.
-            if now - lastPageTurn > 0.3 || now - swipeStart >= 0.94 || down.sign != pageTurn.sign {
+            // Scroll takes precedence over the reading props. Coalesce trackpad
+            // events and put the extended paw back before using the other one.
+            vignette?.stopReading(at: now)
+            nextStory = max(nextStory, now + 4)
+            if now - swipeStart >= 0.94 {
                 swipeStart = now
+                pageTurn = down
+                pendingSwipe = nil
+            } else if now - swipeStart < 0.10 {
+                pageTurn = down
+            } else {
+                pendingSwipe = down.sign != pageTurn.sign ? down : nil
             }
-            pageTurn = down
             lastPageTurn = now
             needsDisplay = true
             return
@@ -331,6 +343,11 @@ final class PetView: NSView {
         }
         if walkPhase != nil { return }
         if perched {
+            if let pendingSwipe, now - swipeStart >= 0.94 {
+                swipeStart = now
+                pageTurn = pendingSwipe
+                self.pendingSwipe = nil
+            }
             if now - lastPageTurn < 0.9 { needsDisplay = true }
             if !reduced && now >= nextStory && !isTrackingPetPointer {
                 nextVignette(.reading, at: now)
@@ -374,7 +391,7 @@ final class PetView: NSView {
         guard let window, window.isVisible else { return }
 
         let cursor = NSEvent.mouseLocation
-        updateMouse(at: now, cursor: cursor)
+        let activePointer = updateMouse(at: now, cursor: cursor)
         if let effect = combo {
             if now - effect.born >= ComboArt.duration { combo = nil }
             needsDisplay = true
@@ -425,13 +442,18 @@ final class PetView: NSView {
         if actor == .rascal {
             let look = now < slipLookUntil ? slipGaze : gaze
             let eyes = PlushPlate.eyes(x: look.dx, y: look.dy, blink: blink)
+            let previousReach = plush.reach
+            let previousLean = plush.lean
             let plate = perched
                 ? PlushMotion.onWindow(elapsed: now - perchedSince, scrollAge: now - swipeStart,
                                        down: pageTurn > 0, reduced: reducedMotion)
-                : plush.desk(at: now, eyes: eyes, usingMouse: mouseReach > 0.42 && !affection.isActive
+                : plush.desk(at: now, eyes: eyes, usingMouse: activePointer && !affection.isActive
                              && vignette == nil && deskScene.frame(at: now) == nil, reduced: reducedMotion,
                              press: mousePress)
-            if plate != deskPlate { deskPlate = plate; needsDisplay = true }
+            if plate != deskPlate || previousReach != plush.reach || previousLean != plush.lean {
+                deskPlate = plate
+                needsDisplay = true
+            }
         }
 
         let hadBubbles = !bubbles.isEmpty
@@ -444,7 +466,7 @@ final class PetView: NSView {
         activePress = pressing
     }
 
-    private func updateMouse(at now: TimeInterval, cursor: NSPoint) {
+    private func updateMouse(at now: TimeInterval, cursor: NSPoint) -> Bool {
         let previous = cursorSample
         cursorSample = (cursor, now)
         if !moving, let previous, now - previous.time < 0.15 {
@@ -488,6 +510,8 @@ final class PetView: NSView {
             mousePress = click
             needsDisplay = true
         }
+        // A fading reach from before the last keystroke must not cancel panting.
+        return usingMouse && (lastMouseAction > lastKeyPress || holding)
     }
 
     private func approach(_ value: CGFloat, toward target: CGFloat, fraction: CGFloat) -> CGFloat {
@@ -503,10 +527,7 @@ final class PetView: NSView {
         let now = ProcessInfo.processInfo.systemUptime
         drawPet(in: context, at: now)
         for bubble in bubbles {
-            context.saveGState()
-            if actor == .rascal { context.translateBy(x: 35, y: 57) }
-            PetBubbleArt.draw(label: bubble.label, lane: bubble.lane, age: now - bubble.born, in: context)
-            context.restoreGState()
+            PetBubbleArt.draw(label: bubble.label, lane: bubble.lane, age: now - bubble.born, pet: actor, in: context)
         }
         affection.drawBubble(in: context, at: now, mouseReach: mouseReach, layer: .afterPaws)
         if let effect = combo {
@@ -526,18 +547,22 @@ final class PetView: NSView {
         let leftAge = now - lastLeftPress
         let rightAge = now - lastRightPress
         let story = vignette.flatMap { $0.pose(at: reducedMotion ? $0.stillTime : now) }
-        let pose = story?.affection ?? affection.pose(at: now)
+        var pose = story?.affection ?? affection.pose(at: now)
+        if let story, let target = pose.gaze {
+            pose.gaze = CGVector(dx: target.dx + gaze.dx * (1-story.alpha),
+                                 dy: target.dy + gaze.dy * (1-story.alpha))
+        }
         let scene = deskScene.frame(at: now)
         if actor == .rascal {
             if let walkPhase {
-                PlushArt.draw(.animated(.pounce, progress: abs(walkPhase)), in: context,
-                              facingRight: walkPhase.sign == .plus)
+                PlushArt.drawWalk(phase: walkPhase, in: context)
             } else if let story, story.kind == .box || story.kind == .firefly {
-                PlushArt.draw(.animated(story.kind == .box ? .box : .firefly, progress: story.phase),
-                              in: context, perched: perched)
+                let rest = deskPlate.pose == .reading ? deskPlate : PlushPlate(.reading, 75)
+                story.drawFeature(in: context, rest: rest, perched: perched)
             } else if perched {
-                PlushArt.draw(deskPlate.pose == .reading ? deskPlate : PlushPlate(.reading, 0), in: context)
-                story?.drawBehindPaws(in: context)
+                let rest = deskPlate.pose == .reading ? deskPlate : PlushPlate(.reading, 75)
+                if let story { story.drawOnWindow(in: context, rest: rest) }
+                else { PlushArt.draw(rest, in: context) }
             } else if let progress = scene?.stolenKeyProgress {
                 PlushArt.draw(.animated(.theft, progress: progress), in: context)
             } else if story != nil || scene != nil || pose.leftToe != nil || pose.rightToe != nil {
@@ -548,7 +573,7 @@ final class PetView: NSView {
             } else if affection.isPetting {
                 PlushArt.draw(PlushPlate(.desk, PlushPlate.eyes(x: gaze.dx, y: gaze.dy, blink: pose.blink)), in: context)
             } else {
-                PlushArt.draw(deskPlate, in: context)
+                PlushDesk.draw(deskPlate, motion: plush, offset: mouseOffset, press: mousePress, in: context)
             }
             return
         }
@@ -595,7 +620,7 @@ final class PetView: NSView {
     }
 
     override func mouseDragged(with event: NSEvent) {
-        guard let window, let start = pointerStart else { return }
+        guard let window, var start = pointerStart else { return }
         let mouse = window.convertPoint(toScreen: event.locationInWindow)
         let dx = mouse.x - start.mouse.x, dy = mouse.y - start.mouse.y
         if !draggingPet {
@@ -603,6 +628,10 @@ final class PetView: NSView {
             draggingPet = true
             clearKeyFeedback()
             onDragStart?()
+            // Ending a walk moves the wide panel back under the cat.
+            // Carry that new origin through every subsequent drag event.
+            start.origin = window.frame.origin
+            pointerStart = start
         }
         window.setFrameOrigin(CGPoint(x: start.origin.x + dx, y: start.origin.y + dy))
     }
