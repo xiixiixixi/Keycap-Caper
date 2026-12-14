@@ -193,7 +193,6 @@ enum CatArt {
         scene?.draw(in: context)
         underPaws?(context)
         layer(deskPaws) { paws(holdingCap ? .fingers : .complete) }
-        scene?.drawForeground(in: context)
         overPaws?(context)
     }
 

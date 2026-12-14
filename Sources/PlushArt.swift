@@ -74,7 +74,6 @@ enum PlushArt {
         prop()
         paw(in: c, right: false, at: left, grip: scene?.leftGrip ?? 0)
         paw(in: c, right: true, at: right, grip: scene?.grip ?? 0)
-        scene?.drawForeground(in: c)
         c.restoreGState()
     }
 

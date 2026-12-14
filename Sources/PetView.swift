@@ -9,7 +9,7 @@ enum PetPlay: String, CaseIterable {
         case .rascalTheft: return "小坏蛋偷大键帽"
         case .echo: return "学我的节奏"
         case .fishing: return "水獭滚轮钓鱼"
-        case .stash: return "坏猫藏键帽"
+        case .stash: return "小坏蛋滚轮抠键帽"
         case .yarn: return "小黑猫滚毛线团"
         case .petting: return "摸摸搭档的头"
         case .bubble: return "接住按键气泡"

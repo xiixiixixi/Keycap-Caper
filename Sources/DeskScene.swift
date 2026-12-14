@@ -20,7 +20,6 @@ final class DeskScene {
         var lean: CGFloat = 0
         var bodyLift: CGFloat = 0
         var headTilt: CGFloat = 0
-        var stash: KeycapStash.Pose?
         var yarn: RollingYarn.Pose?
         fileprivate var capCenter: CGPoint?
         fileprivate var lift: CGFloat = 0
@@ -35,11 +34,6 @@ final class DeskScene {
 
         func draw(in context: CGContext) {
             DeskSceneArt.draw(self, in: context)
-        }
-
-        func drawForeground(in context: CGContext) {
-            guard let stash else { return }
-            DeskSceneArt.drawPouchFront(stash, in: context)
         }
     }
 
@@ -117,7 +111,8 @@ final class DeskScene {
         if character == .rascal {
             var stash: KeycapStash
             switch action {
-            case .stash(let current): stash = current
+            case .stash(let current):
+                stash = current.isFinished(at: now) ? KeycapStash(at: now) : current
             case .theft:
                 let pose = frame(at: now)
                 stash = KeycapStash(at: now, continuing: pose)
@@ -355,7 +350,7 @@ final class DeskScene {
         }
         if character == .rascal, let loose = f.capCenter {
             // At the keyboard the stolen key matches its socket. At her muzzle both
-            // paws close around the edges of the same orange cap used by the purse.
+            // paws close around the edges of the same orange cap used on scroll.
             let held = KeycapStash.held
             let raised = f.lift
             let center = CGPoint(x: loose.x + (held.center.x - pocket.x) * raised,
@@ -398,7 +393,6 @@ private enum DeskSceneArt {
     private static let teal = NSColor(srgbRed: 0.28, green: 0.59, blue: 0.56, alpha: 1).cgColor
 
     private static let esc = image("DeskEsc")
-    private static let pouch = image("StashPouch")
     private static let bobber = image("DeskBobber")
     private static let slipper = image("DeskSlipper")
     private static let tile = image("DeskTile")
@@ -417,7 +411,7 @@ private enum DeskSceneArt {
         c.interpolationQuality = .high
         c.setAlpha(f.fade)
         switch f.kind {
-        case .stash: f.stash?.drawBack(in: c, bag: pouch)
+        case .stash: break // The loose cap is drawn below, between the paws.
         case .yarn: f.yarn?.draw(in: c)
         case .theft:
             guard f.rascalCap == nil, let cap = f.capCenter else { break }
@@ -438,10 +432,6 @@ private enum DeskSceneArt {
             c.setAlpha(f.capOpacity)
             cap.draw(in: c)
         }
-    }
-
-    static func drawPouchFront(_ pose: KeycapStash.Pose, in c: CGContext) {
-        pose.drawFront(in: c, bag: pouch)
     }
 
     private static let cane = NSColor(srgbRed: 0.62, green: 0.38, blue: 0.20, alpha: 1).cgColor

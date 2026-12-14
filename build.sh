@@ -23,7 +23,7 @@ mkdir -p -- "$app/Contents/MacOS" "$app/Contents/Resources" "$app/Contents/Helpe
 cp -X -- "$project_dir/Info.plist" "$app/Contents/Info.plist"
 for artwork in Kitten Rascal Pickles Pipkin Periscope Bandit Paprika Pebble \
     DeskEsc DeskSlipper DeskBobber DeskTile RaccoonGrip OtterGrip RascalGrip \
-    RascalAnatomy RascalAnatomyWalk RascalBox StashPouch YarnBall; do
+    RascalAnatomy RascalAnatomyWalk RascalBox YarnBall; do
     cp -X -- "$project_dir/Art/$artwork.png" "$app/Contents/Resources/"
 done
 mkdir -p -- "$app/Contents/Resources/Plush"
