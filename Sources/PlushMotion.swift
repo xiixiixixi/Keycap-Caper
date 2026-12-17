@@ -107,21 +107,29 @@ struct PlushMotion {
     // equally, since the panel origin is snapped to whole screen points.
     static let walkWidth: CGFloat = 380
     static let halfStride = (238 * 1.095 * walkWidth / 1252 / 2).rounded()
-    static let walkDuration: Double = 5.5
+    // The original 150 frames end on the key. Another 24 show the cat
+    // springing back onto the same four marks she started from.
+    static let walkFrames = 174
+    static let walkDuration = Double(walkFrames) / 30 + 0.5
 
     // A quarter second on either side lets her duck and sit back up.
     static func strideTime(_ progress: CGFloat) -> CGFloat {
-        min(5, max(0, abs(progress) * walkDuration - 0.25))
+        min(walkDuration - 0.5, max(0, abs(progress) * walkDuration - 0.25))
     }
 
-    // The cap and planted paws stay fixed. A cancelled walk restores the
-    // desk at the current position of the hips, including during a pause.
+    static func walkPlate(_ progress: CGFloat) -> PlushPlate {
+        PlushPlate(.pounce, min(walkFrames - 1, Int(strideTime(progress) * 30)))
+    }
+
+    // Only a drag needs the cat's instantaneous position. Every other
+    // interruption restores the original desk, even halfway through a hop.
     static func travel(_ progress: CGFloat) -> CGFloat {
         let time = strideTime(progress)
         func step(_ from: CGFloat, _ to: CGFloat) -> CGFloat {
             let t = min(1, max(0, (time - from) / (to - from)))
             return t * t * (3 - 2 * t)
         }
+        if time >= 5 { return 1 - step(5.14, 5.62) }
         return (42 * step(0.12, 0.97) + 46 * step(0.90, 1.92) + 150 * step(3.23, 3.87)) / 238
     }
 }

@@ -63,22 +63,27 @@ final class PetApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDel
         updater.startAutomaticChecks()
 
         keyboard.onKey = { [weak self] label, index, rightPaw, keyCode, typingStroke in
-            self?.showKey(label, index: index, rightPaw: rightPaw, keyCode: keyCode, typingStroke: typingStroke)
+            guard let self, !self.placement.trackingMenu else { return }
+            self.showKey(label, index: index, rightPaw: rightPaw, keyCode: keyCode, typingStroke: typingStroke)
+        }
+        keyboard.onTypingRepeat = { [weak self] in
+            guard let self, self.panel.isVisible, !self.placement.trackingMenu else { return }
+            self.view.noteTyping(at: ProcessInfo.processInfo.systemUptime)
         }
         keyboard.onRhythmInput = { [weak self] eligible in
-            guard let self, self.panel.isVisible else { return }
-            self.view.recordBeat(eligible: eligible, at: ProcessInfo.processInfo.systemUptime)
+            guard let self, self.panel.isVisible, !self.placement.trackingMenu else { return }
+            self.placement.recordBeat(eligible: eligible, at: ProcessInfo.processInfo.systemUptime)
         }
         keyboard.onScroll = { [weak self] down in
             guard let self, self.panel.isVisible else { return }
-            self.view.scroll(down: down, at: ProcessInfo.processInfo.systemUptime)
+            self.placement.scroll(down: down, at: ProcessInfo.processInfo.systemUptime)
         }
         view.onEchoTap = { [weak self] label, code, gain in
             guard let self, !self.defaults.bool(forKey: Setting.muted) else { return }
             self.sound.play(label, keyCode: code, volume: gain)
         }
         keyboard.onCombo = { [weak self] trick in
-            guard let self, self.panel.isVisible, self.view.showsCombos else { return }
+            guard let self, self.panel.isVisible, !self.placement.trackingMenu, self.view.showsCombos else { return }
             self.view.showCombo(trick)
         }
         checkPermission()
@@ -272,12 +277,14 @@ final class PetApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDel
 
     @objc private func readNow() {
         panel.orderFrontRegardless()
+        checkPermission()
         if view.moving { setMoving(false) }
         placement.readNow()
     }
 
     @objc private func walkNow() {
         panel.orderFrontRegardless()
+        checkPermission()
         if view.moving { setMoving(false) }
         cancelDemo()
         view.clearKeyFeedback()
@@ -470,6 +477,7 @@ final class PetApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDel
         cancelDemo()
         if view.perched || view.walkPhase != nil { placement.returnToDesk() }
         view.clearKeyFeedback()
+        view.noteTyping(at: ProcessInfo.processInfo.systemUptime)
         panel.orderFrontRegardless()
         checkPermission()
         let notes: [(String, Int?, Bool)] = [("A", 0, false), ("J", 9, true), ("F", 5, false), ("↵", nil, true)]

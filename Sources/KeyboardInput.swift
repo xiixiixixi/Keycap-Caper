@@ -8,6 +8,7 @@ final class KeyboardInput {
     var onCombo: ((ComboTrick) -> Void)?
     var onRhythmInput: ((Bool) -> Void)?
     var onScroll: ((CGFloat) -> Void)?
+    var onTypingRepeat: (() -> Void)?
 
     private var tap: CFMachPort?
     private var source: CFRunLoopSource?
@@ -103,25 +104,26 @@ final class KeyboardInput {
             return
         }
 
-        guard event.getIntegerValueField(.keyboardEventAutorepeat) == 0 else {
-            onRhythmInput?(false)
-            return
-        }
         let physicalKey = Self.printableKeys[keyCode]
         let chordFlags: CGEventFlags = [.maskCommand, .maskAlternate, .maskControl, .maskShift, .maskSecondaryFn]
         let isTypingKey = physicalKey != nil || keyCode == kVK_Space
-        onRhythmInput?(isTypingKey && event.flags.intersection(chordFlags).isEmpty)
         let special = Self.specialKeys[keyCode]
         let glyph = special == nil ? Self.printableLabel(event) : nil
+        let shortcut: CGEventFlags = [.maskCommand, .maskControl, .maskSecondaryFn]
+        let countsAsTyping = isTypingKey || [kVK_Return, kVK_Delete, kVK_ForwardDelete, kVK_Tab, kVK_ANSI_KeypadEnter].contains(keyCode)
+            || glyph != nil
+        let typing = countsAsTyping && event.flags.intersection(shortcut).isEmpty
+        guard event.getIntegerValueField(.keyboardEventAutorepeat) == 0 else {
+            onRhythmInput?(false)
+            if typing { onTypingRepeat?() }
+            return
+        }
+        onRhythmInput?(isTypingKey && event.flags.intersection(chordFlags).isEmpty)
         let label = special ?? glyph ?? physicalKey ?? "键"
         let letterIndex = physicalKey?.utf8.first.flatMap { byte in
             (65...90).contains(byte) ? Int(byte) - 65 : nil
         }
-        let shortcut: CGEventFlags = [.maskCommand, .maskControl, .maskSecondaryFn]
-        let countsAsTyping = isTypingKey || [kVK_Return, kVK_Delete, kVK_ForwardDelete, kVK_Tab, kVK_ANSI_KeypadEnter].contains(keyCode)
-            || glyph != nil
-        onKey?(label, letterIndex, Self.rightHandKeys.contains(keyCode), keyCode,
-               countsAsTyping && event.flags.intersection(shortcut).isEmpty)
+        onKey?(label, letterIndex, Self.rightHandKeys.contains(keyCode), keyCode, typing)
         if let trick = ComboTrick.match(label: label, physicalKey: physicalKey, flags: event.flags) {
             onCombo?(trick)
         }

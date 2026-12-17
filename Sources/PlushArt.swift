@@ -53,7 +53,7 @@ enum PlushArt {
             // looks toward the key and folds down over her front paws.
             let t = min(1, max(0, edge / 0.25))
             let dip = t * t * (3 - 2 * t)
-            let offset = direction * (abs(phase) < 0.5 ? -1 : 1) * PlushMotion.halfStride
+            let offset = -direction * PlushMotion.halfStride
             let look = PlushPlate.eyes(x: direction * t, y: -t, blink: max(0, 1 - 6 * abs(t - 0.76)))
             let body = PlushPlate(.props, look)
             c.saveGState()
@@ -98,8 +98,7 @@ enum PlushArt {
             c.restoreGState()
             return
         }
-        draw(.animated(.pounce, progress: PlushMotion.strideTime(phase) / 5),
-             in: c, facingRight: direction > 0)
+        draw(PlushMotion.walkPlate(phase), in: c, facingRight: direction > 0)
     }
 
     /// For the original interactive props both mitts must straddle the object.

@@ -209,8 +209,10 @@ final class DeskScene {
         case .mahjong(let start):
             if now - start >= 2.3 { action = nil }
         case nil:
+            // Let the armed cap pickup run before the first idle story,
+            // which clears the desk. Other companions keep their timing.
             if (character == .raccoon || character == .rascal) && canStartIdle && !cursorNear && theftArmed,
-               let lastKey, now - lastKey >= 15 && now >= nextTheft {
+               let lastKey, now - lastKey >= (character == .rascal ? 8 : 15) && now >= nextTheft {
                 theftArmed = false
                 nextTheft = now + 80
                 sawDistantCursor = true  // Natural scenes always start outside the catch radius.

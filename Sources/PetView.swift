@@ -49,9 +49,13 @@ final class PetView: NSView {
     private let pixelProbe = PetPixelProbe()
     private var artworkScale: CGFloat = 1
     private var vignette: RascalVignette?
+    private var automaticStory = false
     var isPlayingInBox: Bool { vignette?.kind == .box }
     private var decks: [RascalVignette.Trigger: [RascalVignette.Kind]] = [:]
-    private var nextStory = ProcessInfo.processInfo.systemUptime + 21
+    private var lastStory: RascalVignette.Kind?
+    private static let deskQuiet: TimeInterval = 10
+    private static let windowQuiet: TimeInterval = 5
+    private var nextStory = ProcessInfo.processInfo.systemUptime + PetView.deskQuiet
     private var pageTurn: CGFloat = 0
     private var lastPageTurn = -TimeInterval.infinity
     private var swipeStart = -TimeInterval.infinity
@@ -63,11 +67,16 @@ final class PetView: NSView {
             clearKeyFeedback()
             perchedSince = ProcessInfo.processInfo.systemUptime
             lastPageTurn = -.infinity
-            nextStory = ProcessInfo.processInfo.systemUptime + (perched ? 8 : 20)
+            nextStory = perchedSince + (perched ? Self.windowQuiet : Self.deskQuiet)
         }
     }
     var walkPhase: CGFloat? {
-        didSet { if walkPhase != oldValue { needsDisplay = true } }
+        didSet {
+            if walkPhase != oldValue { needsDisplay = true }
+            if walkPhase == nil && oldValue != nil {
+                nextStory = max(nextStory, ProcessInfo.processInfo.systemUptime + 4)
+            }
+        }
     }
     private var lastTick: TimeInterval?
     private var slipLookUntil: TimeInterval = 0
@@ -75,6 +84,7 @@ final class PetView: NSView {
     private var lastLeftPress = -TimeInterval.infinity
     private var lastRightPress = -TimeInterval.infinity
     private var lastKeyPress = -TimeInterval.infinity
+    private(set) var lastTyping = -TimeInterval.infinity
     private var keyIndex: Int?
     private var leftKey: Int?
     private var rightKey: Int?
@@ -133,19 +143,31 @@ final class PetView: NSView {
         needsDisplay = true
     }
 
+    func noteTyping(at now: TimeInterval) {
+        if perched || walkPhase != nil { onReturnToDesk?() }
+        lastTyping = now
+    }
+
     func press(_ label: String, keyCode: Int?, rightHand: Bool, at now: TimeInterval,
                physical: Bool = false, mahjong: Bool = false, typingStroke: Bool = false) {
         let code = keyCode ?? PetKeyboard.code(forDemoLabel: label)
+        // Navigation, modifiers and shortcuts keep their labels and sounds,
+        // but they don't pull a reading cat back to the keyboard.
+        if physical && perched && !typingStroke {
+            if showsBubbles { showBubble(label, at: now) }
+            return
+        }
         if physical {
-            if perched || walkPhase != nil { onReturnToDesk?() }
+            if typingStroke { noteTyping(at: now) }
+            else if walkPhase != nil { onReturnToDesk?() }
             vignette = nil
-            nextStory = now + 24
+            nextStory = now + Self.deskQuiet
             slipLookUntil = 0
             previewActor = nil
             if character == .rascal && affection.isActive { affection.reset() }
             let canDeal = mahjong && !moving && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
             deskScene.keyDown(isReturn: code == 36 || code == 76, mahjong: canDeal, at: now)
-        }
+        } else if !perched { lastTyping = now }
         let canHurry = typingStroke && !moving && combo == nil && deskScene.frame(at: now) == nil
             && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         tapPaw(keyIndex: code, rightHand: rightHand, at: now, countsTowardTempo: canHurry)
@@ -155,12 +177,17 @@ final class PetView: NSView {
             if affection.isActive { affection.reset() }
         }
         if showsBubbles {
-            bubbles.removeAll { $0.lane == nextLane }
             let taken = physical && !catchingBreath && !moving && combo == nil && deskScene.frame(at: now) == nil &&
                 affection.offerBubble(label: label, lane: nextLane, character: actor, at: now)
-            if !taken { bubbles.append(Bubble(label: label, lane: nextLane, born: now)) }
-            nextLane = (nextLane + 1) % 4
+            showBubble(taken ? nil : label, at: now)
         }
+    }
+
+    private func showBubble(_ label: String?, at now: TimeInterval) {
+        bubbles.removeAll { $0.lane == nextLane }
+        if let label { bubbles.append(Bubble(label: label, lane: nextLane, born: now)) }
+        nextLane = (nextLane + 1) % 4
+        needsDisplay = true
     }
 
     private func tapPaw(keyIndex: Int?, rightHand: Bool, at now: TimeInterval, countsTowardTempo: Bool = false) {
@@ -205,6 +232,7 @@ final class PetView: NSView {
         leftKey = nil
         rightKey = nil
         lastKeyPress = -.infinity
+        lastTyping = -.infinity
         lastLeftPress = -.infinity
         lastRightPress = -.infinity
         needsDisplay = true
@@ -214,7 +242,7 @@ final class PetView: NSView {
         vignette = nil
         pendingSwipe = nil
         swipeStart = -.infinity
-        nextStory = ProcessInfo.processInfo.systemUptime + 20
+        nextStory = ProcessInfo.processInfo.systemUptime + Self.deskQuiet
         tempo = TypingTempo()
         plush = PlushMotion()
         deskPlate = PlushPlate(.desk, 22)
@@ -244,7 +272,7 @@ final class PetView: NSView {
             // Scroll takes precedence over the reading props. Coalesce trackpad
             // events and put the extended paw back before using the other one.
             vignette?.stopReading(at: now)
-            nextStory = max(nextStory, now + 4)
+            nextStory = max(nextStory, now + 2.5)
             if now - swipeStart >= 0.94 {
                 swipeStart = now
                 pageTurn = down
@@ -263,7 +291,7 @@ final class PetView: NSView {
             vignette = nil
             previewActor = nil
         }
-        nextStory = now + 18
+        nextStory = now + Self.deskQuiet
         deskScene.scroll(down: down, character: actor, at: now)
         if deskScene.frame(at: now)?.leftToe == nil {
             wheel.scroll(down: down, at: now)
@@ -295,7 +323,10 @@ final class PetView: NSView {
             deskScene.preview(.yarn, at: now)
         case .mahjong: deskScene.preview(.mahjong, at: now)
         case .echo: echo.startDemo(at: now)
-        case .petting: affection.previewTouch(character: actor, at: now)
+        case .petting:
+            // The first frame has zero elapsed time, before the touch ramps up.
+            noteTyping(at: now)
+            affection.previewTouch(character: actor, at: now)
         case .bubble:
             // A preview is explicitly requested, even when ordinary key labels are hidden.
             _ = affection.offerBubble(label: actor == .cat ? "空格" : "B", lane: nextLane,
@@ -311,23 +342,38 @@ final class PetView: NSView {
         tempo.takesPriority(at: now) || now - lastKeyPress < 1.2 || now - wheel.lastInput < 0.7
     }
 
-    func playVignette(_ kind: RascalVignette.Kind, at now: TimeInterval) {
+    func readyToRead(at now: TimeInterval) -> Bool {
+        // An explicitly requested desk performance gets to finish first.
+        now - lastTyping >= 1.5 && (vignette == nil || automaticStory) &&
+        previewActor == nil && deskScene.frame(at: now) == nil && !echo.isPlaying && !affection.isActive
+    }
+
+    func playVignette(_ kind: RascalVignette.Kind, at now: TimeInterval, automatic: Bool = false) {
         guard !KeyboardInput.isSecureInput else { return }
         if walkPhase != nil || (perched && kind.trigger != .reading) { onReturnToDesk?() }
         clearKeyFeedback()
         if character != .rascal { previewActor = .rascal }
         let story = RascalVignette(kind, at: now)
         vignette = story
-        nextStory = story.endsAt + Double.random(in: 23...42)
+        automaticStory = automatic
+        lastStory = kind
+        nextStory = story.endsAt + Double.random(in: perched ? 7...13 : 10...18)
         needsDisplay = true
     }
 
     private func nextVignette(_ trigger: RascalVignette.Trigger, at now: TimeInterval) {
         var deck = decks[trigger] ?? []
-        if deck.isEmpty { deck = RascalVignette.Kind.allCases.filter { $0.trigger == trigger }.shuffled() }
+        if deck.isEmpty {
+            // Click tricks can also surprise the user at the desk. The
+            // click deck itself stays independent and always responds.
+            deck = RascalVignette.Kind.allCases.filter {
+                $0.trigger == trigger || (trigger == .idle && $0.trigger == .click)
+            }.shuffled()
+        }
+        if deck.count > 1, deck.last == lastStory { deck.swapAt(0, deck.count - 1) }
         guard let kind = deck.popLast() else { return }
         decks[trigger] = deck
-        playVignette(kind, at: now)
+        playVignette(kind, at: now, automatic: trigger == .idle)
     }
 
     private func updatePlay(cursor: CGPoint, eyes: CGPoint, at now: TimeInterval) {
@@ -366,6 +412,7 @@ final class PetView: NSView {
         }
         if wasPerforming {
             previewActor = nil
+            nextStory = max(nextStory, now + 4)
             needsDisplay = true
         }
         if tempo.takesPriority(at: now) || (actor == .rascal && plush.recovering(at: now)) { return }
@@ -651,7 +698,7 @@ final class PetView: NSView {
             if vignette?.catchInBox(at: now, reducedMotion: reducedMotion) == true { needsDisplay = true }
             return
         }
-        if actor == .rascal { nextVignette(.click, at: now) }
+        if actor == .rascal { nextVignette(perched ? .reading : .click, at: now) }
         else { preview(.petting, at: now) }
     }
 

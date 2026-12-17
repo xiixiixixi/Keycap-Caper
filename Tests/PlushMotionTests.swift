@@ -61,8 +61,8 @@ struct PlushMotionTests {
         precondition(plate(0.5).pose == .pant && plate(5.33).pose == .desk)
         tap(false, 5.4)
         precondition(plate().pose == .desk)
-        precondition(PlushMotion.travel(0) == 0 && PlushMotion.travel(-1) == 1)
-        precondition(PlushMotion.travel(0.4) == PlushMotion.travel(-0.6))
+        precondition(PlushMotion.travel(0) == 0 && PlushMotion.travel(-1) == 0)
+        precondition(PlushMotion.travel(0.4) == PlushMotion.travel(-0.5))
         precondition(PlushMotion.halfStride == 40)
         for sign: CGFloat in [-1, 1] {
             func position(_ seconds: CGFloat) -> CGFloat {
@@ -73,11 +73,21 @@ struct PlushMotionTests {
             precondition(abs(position(1.41) - 65) < 0.001)
             precondition(position(1.92) == position(3.23))
             precondition(abs(position(3.55) - 163) < 0.001)
+            precondition(position(5.14) == 238 && position(5.62) == 0)
+            precondition(abs(position(5.38) - 119) < 0.001)
+            for i in 0..<PlushMotion.walkFrames {
+                let phase = (0.25 + (Double(i) + 0.5) / 30) / PlushMotion.walkDuration
+                precondition(PlushMotion.walkPlate(sign * phase).index == i)
+            }
         }
         for i in 1...150 {
             let a = CGFloat(i - 1) / 150
             let b = CGFloat(i) / 150
-            precondition(PlushMotion.travel(a) <= PlushMotion.travel(b))
+            if PlushMotion.strideTime(a) < 5 {
+                precondition(PlushMotion.travel(a) <= PlushMotion.travel(b))
+            } else {
+                precondition(PlushMotion.travel(a) >= PlushMotion.travel(b))
+            }
             for pose in [PlushPlate.Pose.rush, .pant, .theft, .mouse, .pounce, .reading, .box, .firefly] {
                 let sample = PlushPlate.animated(pose, progress: b)
                 precondition((0...149).contains(sample.index))
