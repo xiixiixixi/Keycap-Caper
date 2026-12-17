@@ -105,19 +105,27 @@ enum CaperUpdateFiles {
     private static let repository = "xiixiixixi/Keycap-Caper"
     static let official = URL(string: "https://github.com/\(repository)/releases/latest/download/latest.json")!
 
+    typealias MetadataReader = (URL, Int64) async throws -> Data
+
+    private static func readMetadata(_ url: URL, limit: Int64) async throws -> Data {
+        let temp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: temp) }
+        try await fetch(url, to: temp, limit: limit)
+        return try Data(contentsOf: temp)
+    }
+
     // Only the official channel may switch to GitHub's release API. The public
     // asset ID is a route, never a substitute for the publisher's signature.
-    private static func asset(named name: String, tag: String? = nil) async throws -> URL {
+    private static func asset(named name: String, tag: String? = nil,
+                              read: MetadataReader = readMetadata) async throws -> URL {
         struct Entry: Decodable {
             struct Asset: Decodable { let id: Int64; let name: String }
             let assets: [Asset]
         }
         let api = URL(string: "https://api.github.com/repos/\(repository)/releases/")!
-        let temp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: temp) }
         let path = tag.map { "tags/" + $0 } ?? "latest"
-        try await fetch(api.appendingPathComponent(path), to: temp, limit: 512 * 1024)
-        let entry = try JSONDecoder().decode(Entry.self, from: Data(contentsOf: temp))
+        let bytes = try await read(api.appendingPathComponent(path), 512 * 1024)
+        let entry = try JSONDecoder().decode(Entry.self, from: bytes)
         guard let id = entry.assets.first(where: { $0.name == name })?.id, id > 0 else {
             throw CaperUpdateError("此版本暂无可用的备用下载地址。")
         }
@@ -161,6 +169,10 @@ enum CaperUpdateFiles {
             defer { session.invalidateAndCancel() }
             let policy = CaperDownloadPolicy(limit: limit, progress: progress)
             var request = URLRequest(url: url)
+            if (url.host == official.host && url.path == official.path) ||
+               (url.host == "api.github.com" && url.path.hasPrefix("/repos/\(repository)/releases/")) {
+                request.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
+            }
             if url.host == "api.github.com", url.path.contains("/releases/assets/") {
                 request.setValue("application/octet-stream", forHTTPHeaderField: "Accept")
             }
@@ -180,29 +192,33 @@ enum CaperUpdateFiles {
               let key = Data(base64Encoded: text.trimmingCharacters(in: .whitespacesAndNewlines)), let id = bundle.bundleIdentifier else {
             throw CaperUpdateError("此安装缺少发布验证密钥，请使用完整安装包。")
         }
-        let temp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: temp) }
-        if channel == official {
-            var request = URLComponents(url: channel, resolvingAgainstBaseURL: false)!
-            request.queryItems = [URLQueryItem(name: "check", value: String(Int(Date().timeIntervalSince1970)))]
-            do {
-                try await fetch(request.url!, to: temp, limit: 256 * 1024)
-            } catch {
-                try Task.checkCancellation()
-                try? FileManager.default.removeItem(at: temp)
-                do {
-                    let backup = try await asset(named: "latest.json")
-                    try await fetch(backup, to: temp, limit: 256 * 1024)
-                } catch {
-                    try Task.checkCancellation()
-                    try? FileManager.default.removeItem(at: temp)
-                    try await fetch(official, to: temp, limit: 256 * 1024)
-                }
-            }
-        } else {
-            try await fetch(channel, to: temp, limit: 256 * 1024)
+        return try await checkManifest(channel: channel, key: key, bundleID: id, read: readMetadata)
+    }
+
+    static func checkManifest(channel: URL, key: Data, bundleID: String, read: MetadataReader) async throws -> CaperRelease {
+        // A gateway can return its own page with HTTP 200. Accept a route
+        // only once the downloaded bytes pass every publisher check.
+        func verified(at url: URL) async throws -> CaperRelease {
+            try Task.checkCancellation()
+            let bytes = try await read(url, 256 * 1024)
+            try Task.checkCancellation()
+            return try CaperRelease.verified(bytes, key: key, bundleID: bundleID)
         }
-        return try CaperRelease.verified(Data(contentsOf: temp), key: key, bundleID: id)
+        guard channel == official else { return try await verified(at: channel) }
+        var request = URLComponents(url: official, resolvingAgainstBaseURL: false)!
+        request.queryItems = [URLQueryItem(name: "check", value: String(Int(Date().timeIntervalSince1970)))]
+        do {
+            return try await verified(at: request.url!)
+        } catch {
+            try Task.checkCancellation()
+        }
+        do {
+            let backup = try await asset(named: "latest.json", read: read)
+            return try await verified(at: backup)
+        } catch {
+            try Task.checkCancellation()
+        }
+        return try await verified(at: official)
     }
 
     /// The installer takes ownership of this private sibling directory only after it launches.

@@ -132,6 +132,7 @@ private final class RecordedKeys {
 }
 
 final class KeySound {
+    let volume: SoundVolume
     private(set) var style: SwitchStyle
     private var recordings: [SwitchStyle: RecordedKeys] = [:]
     private var voices: [AVAudioPlayer] = []
@@ -140,7 +141,8 @@ final class KeySound {
         SwitchStyle.allCases.filter { !$0.usesPersonalRecordings || recordings[$0] != nil }
     }
 
-    init(style: SwitchStyle) {
+    init(style: SwitchStyle, volume: SoundVolume = SoundVolume()) {
+        self.volume = volume
         self.style = .red
         refreshInstalledStyles()
         if availableStyles.contains(style) { self.style = style }
@@ -189,15 +191,18 @@ final class KeySound {
         return !voices.isEmpty
     }
 
-    func play(_ label: String = "A", index: Int? = nil, keyCode: Int? = nil, volume: Float = 1) {
+    func play(_ label: String = "A", index: Int? = nil, keyCode: Int? = nil, volume tapGain: Float = 1) {
+        // Typing, rhythm imitation and previews share this gate for all packs.
+        let level = volume.gain(for: tapGain)
+        guard level > 0 else { return }
         if let pack = recordings[style] {
-            pack.play(label, index: index, keyCode: keyCode, volume: volume)
+            pack.play(label, index: index, keyCode: keyCode, volume: level)
             return
         }
         guard !voices.isEmpty else { return }
         let voice = voices[nextVoice]
         nextVoice = (nextVoice + 1) % voices.count
-        voice.volume = volume
+        voice.volume = level
         voice.currentTime = 0
         voice.play()
     }

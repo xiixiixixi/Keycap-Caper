@@ -9,7 +9,6 @@ final class PetApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDel
     private static let title = "Keycap Caper（键帽大盗）"
     private enum Setting {
         static let character = "petCharacter"
-        static let muted = "muted"
         static let switchStyle = "switchStyle"
         static let hidesBubbles = "hidesBubbles"
         static let hidesCombos = "hidesCombos"
@@ -29,6 +28,8 @@ final class PetApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDel
     )
     private lazy var placement = PetPlacement(panel: panel, view: view, defaults: defaults)
     private var status: NSStatusItem!
+    private var statusIcon: NSImage?
+    private var updateItem: NSMenuItem!
     private let trickBook = TrickBook()
     @MainActor private lazy var updater = AppUpdater()
     @MainActor private lazy var soundLibrary = SoundLibrary(
@@ -48,7 +49,6 @@ final class PetApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDel
     private var comboItem: NSMenuItem!
     private var visibilityItem: NSMenuItem!
     private var moveItem: NSMenuItem!
-    private var soundItem: NSMenuItem!
     private let characterMenu = NSMenu(title: "选择搭档")
     private let switchMenu = NSMenu(title: "轴体音效")
     private var bubblesItem: NSMenuItem!
@@ -60,6 +60,7 @@ final class PetApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDel
     func applicationDidFinishLaunching(_ notification: Notification) {
         setUpPanel()
         setUpMenu()
+        updater.onAvailableVersion = { [weak self] version in self?.showUpdateHint(version) }
         updater.startAutomaticChecks()
 
         keyboard.onKey = { [weak self] label, index, rightPaw, keyCode, typingStroke in
@@ -79,8 +80,7 @@ final class PetApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDel
             self.placement.scroll(down: down, at: ProcessInfo.processInfo.systemUptime)
         }
         view.onEchoTap = { [weak self] label, code, gain in
-            guard let self, !self.defaults.bool(forKey: Setting.muted) else { return }
-            self.sound.play(label, keyCode: code, volume: gain)
+            self?.sound.play(label, keyCode: code, volume: gain)
         }
         keyboard.onCombo = { [weak self] trick in
             guard let self, self.panel.isVisible, !self.placement.trackingMenu, self.view.showsCombos else { return }
@@ -108,6 +108,7 @@ final class PetApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDel
 
     func applicationWillTerminate(_ notification: Notification) {
         timer?.invalidate()
+        updater.stopAutomaticChecks()
         cancelDemo()
         keyboard.stop()
         sound.stop()
@@ -124,13 +125,14 @@ final class PetApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDel
     func menuWillOpen(_ menu: NSMenu) {
         placement.trackingMenu = true
         for choice in menu.items {
+            if choice.action == #selector(toggleSound) { choice.state = sound.volume.muted ? .off : .on }
+            (choice.view as? SoundVolumeView)?.refresh()
             if choice.action == #selector(toggleReading) { choice.state = placement.followsBrowser ? .on : .off }
             if choice.action == #selector(toggleWalks) { choice.state = placement.walks ? .on : .off }
         }
         checkPermission()
         visibilityItem.title = panel.isVisible ? "隐藏搭档" : "显示搭档"
         moveItem.title = view.moving ? "固定搭档位置" : "移动搭档"
-        soundItem.state = defaults.bool(forKey: Setting.muted) ? .off : .on
         updateSwitchCheckmark()
         bubblesItem.state = view.showsBubbles ? .on : .off
         comboItem.state = view.showsCombos ? .on : .off
@@ -176,6 +178,7 @@ final class PetApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDel
             let icon = NSWorkspace.shared.icon(forFile: Bundle.main.bundlePath)
             icon.isTemplate = false
             icon.size = NSSize(width: 23, height: 23)
+            statusIcon = icon
             button.image = icon
             button.imageScaling = .scaleProportionallyDown
             button.setAccessibilityLabel(Self.title)
@@ -218,18 +221,38 @@ final class PetApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDel
         rebuildSoundMenu()
         switchItem.submenu = switchMenu
         menu.addItem(switchItem)
-        soundItem = item("打字时播放音效", #selector(toggleSound))
+        addSoundControls(to: menu)
         bubblesItem = item("显示按键气泡", #selector(toggleBubbles))
-        menu.addItem(soundItem)
         menu.addItem(bubblesItem)
         comboItem = item("展示快捷键组合技", #selector(toggleCombos))
         menu.addItem(comboItem)
         menu.addItem(.separator())
         menu.addItem(item("输入监控授权向导…", #selector(openInputSettings)))
-        menu.addItem(item("检查更新…", #selector(checkUpdates)))
+        updateItem = item("检查更新…", #selector(checkUpdates))
+        menu.addItem(updateItem)
         menu.addItem(.separator())
         menu.addItem(item("退出键帽大盗", #selector(quit)))
         status.menu = menu
+    }
+
+    private func showUpdateHint(_ version: String?) {
+        let label = version.map { "发现新版 " + $0 + "…" } ?? "检查更新…"
+        updateItem.title = label
+        guard let button = status.button, let icon = statusIcon else { return }
+        let hint = version.map { Self.title + "，可更新到 " + $0 } ?? Self.title
+        button.toolTip = hint
+        button.setAccessibilityLabel(hint)
+        guard version != nil else { button.image = icon; return }
+        button.image = NSImage(size: icon.size, flipped: false) { rect in
+            icon.draw(in: rect)
+            let dot = NSBezierPath(ovalIn: NSRect(x: rect.maxX - 8, y: rect.maxY - 8, width: 7, height: 7))
+            NSColor.systemRed.setFill()
+            dot.fill()
+            NSColor.white.setStroke()
+            dot.lineWidth = 1
+            dot.stroke()
+            return true
+        }
     }
 
     private func addRascalMenu(to menu: NSMenu) {
@@ -252,6 +275,8 @@ final class PetApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDel
         let menu = NSMenu(title: Self.title)
         menu.delegate = self
         addRascalMenu(to: menu)
+        menu.addItem(.separator())
+        addSoundControls(to: menu)
         menu.addItem(.separator())
         menu.addItem(item("放回右下角", #selector(resetPosition)))
         menu.addItem(item("隐藏搭档", #selector(toggleVisibility)))
@@ -330,7 +355,7 @@ final class PetApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDel
         let now = ProcessInfo.processInfo.systemUptime
         view.press(label, keyCode: keyCode, rightHand: rightPaw, at: now,
                    physical: keyCode != nil, mahjong: sound.style == .mahjong, typingStroke: typingStroke)
-        if !defaults.bool(forKey: Setting.muted) { sound.play(label, index: index, keyCode: keyCode) }
+        sound.play(label, index: index, keyCode: keyCode)
     }
 
     @objc private func tryPlay(_ sender: NSMenuItem) {
@@ -396,10 +421,26 @@ final class PetApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDel
         checkPermission()
     }
 
+    private func addSoundControls(to menu: NSMenu) {
+        menu.addItem(item("打字时播放音效", #selector(toggleSound)))
+        // Keep the custom row enabled when AppKit validates the menu.
+        let control = item("打字音量", #selector(volumeChanged))
+        control.view = SoundVolumeView(volume: sound.volume) { [weak self] in self?.volumeChanged() }
+        menu.addItem(control)
+    }
+
+    @objc private func volumeChanged() {
+        // Debounce continuous slider updates so a drag previews one tap.
+        cancelDemo()
+        guard sound.volume.gain(for: 1) > 0 else { sound.stop(); return }
+        let timer = Timer(timeInterval: 0.18, repeats: false) { [weak self] _ in self?.sound.play() }
+        RunLoop.main.add(timer, forMode: .common)
+        demoTimers.append(timer)
+    }
+
     @objc private func toggleSound() {
-        let muted = !defaults.bool(forKey: Setting.muted)
-        defaults.set(muted, forKey: Setting.muted)
-        if muted {
+        sound.volume.muted.toggle()
+        if sound.volume.muted {
             cancelDemo()
             sound.stop()
         }

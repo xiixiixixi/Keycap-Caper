@@ -1,4 +1,5 @@
 import AppKit
+import Network
 
 @MainActor
 final class AppUpdater: NSObject, NSWindowDelegate {
@@ -15,9 +16,14 @@ final class AppUpdater: NSObject, NSWindowDelegate {
     private var busy = false
     private var installing = false
     private var checkedChannel: URL?
+    private var schedule = UpdateSchedule()
+    private var networkMonitor: NWPathMonitor?
     private var automaticTimer: Timer?
     private var checkingInBackground = false
+    private var canResume = false
+    private var needsReview = false
     private var lastOfferedBuild: Int?
+    var onAvailableVersion: ((String?) -> Void)?
 
     private var build: Int { Int(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "") ?? 0 }
     private var version: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "—" }
@@ -34,35 +40,80 @@ final class AppUpdater: NSObject, NSWindowDelegate {
     }
 
     func startAutomaticChecks() {
-        guard automaticTimer == nil else { return }
-        let timer = Timer(timeInterval: 6 * 60 * 60, target: self, selector: #selector(checkInBackground),
-                          userInfo: nil, repeats: true)
-        timer.tolerance = 10 * 60
-        RunLoop.main.add(timer, forMode: .common)
-        automaticTimer = timer
+        guard networkMonitor == nil else { return }
+        NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(didWake),
+            name: NSWorkspace.didWakeNotification, object: nil)
+        let monitor = NWPathMonitor()
+        networkMonitor = monitor
+        monitor.pathUpdateHandler = { [weak self] path in
+            let online = path.status == .satisfied
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.schedule.connectionChanged(online: online, at: Date())
+                self.armTimer()
+            }
+        }
+        monitor.start(queue: .main)
         checkInBackground()
     }
 
+    func stopAutomaticChecks() {
+        automaticTimer?.invalidate()
+        automaticTimer = nil
+        networkMonitor?.cancel()
+        networkMonitor = nil
+        NSWorkspace.shared.notificationCenter.removeObserver(self, name: NSWorkspace.didWakeNotification, object: nil)
+    }
+
+    @objc private func didWake() {
+        schedule.wake(at: Date())
+        armTimer()
+    }
+
+    private func armTimer() {
+        guard networkMonitor != nil, !busy || installing, let next = schedule.next else { return }
+        automaticTimer?.invalidate()
+        let timer = Timer(fireAt: next, interval: 0, target: self, selector: #selector(checkInBackground),
+                          userInfo: nil, repeats: false)
+        timer.tolerance = min(15, max(0, next.timeIntervalSinceNow * 0.05))
+        RunLoop.main.add(timer, forMode: .common)
+        automaticTimer = timer
+    }
+
     @objc private func checkInBackground() {
-        guard !busy, window?.isVisible != true,
-              !FileManager.default.fileExists(atPath: installErrorReceipt.path) else { return }
+        // A pending offer or an old installer receipt should not block later releases.
+        if installing || window?.attachedSheet != nil || (window?.isVisible == true && canResume) {
+            schedule.postpone(at: Date())
+            armTimer()
+            return
+        }
         check(inBackground: true)
     }
 
     func show() {
         if window == nil { makeWindow() }
-        if checkingInBackground {
+        if checkingInBackground && !canResume {
             checkingInBackground = false
+            release = nil
+            checkedChannel = nil
+            refreshSourceLabel()
             display(title: "正在检查更新…", detail: "正在读取发布说明并验证签名。", action: "检查中")
         }
         window?.makeKeyAndOrderFront(nil)
         if #available(macOS 14, *) { NSApp.activate() } else { NSApp.activate(ignoringOtherApps: true) }
-        guard !busy, release == nil else { return }
-        let receipt = installErrorReceipt
-        if let message = try? String(contentsOf: receipt, encoding: .utf8) {
-            try? FileManager.default.removeItem(at: receipt)
-            display(title: "上次安装未完成", detail: message, action: "重新检查")
+        guard !busy else { return }
+        if let release, checkedChannel == channel {
+            lastOfferedBuild = release.build
         } else { check() }
+    }
+
+    private func detailWithReceipt(_ details: String) -> String {
+        let receipt = installErrorReceipt
+        guard window?.isVisible == true, let message = try? String(contentsOf: receipt, encoding: .utf8) else {
+            return details
+        }
+        try? FileManager.default.removeItem(at: receipt)
+        return "上次安装未完成。" + message + "\n\n" + details
     }
 
     private func makeWindow() {
@@ -165,7 +216,9 @@ final class AppUpdater: NSObject, NSWindowDelegate {
         notes.string = detail
         notes.scrollToBeginningOfDocument(nil)
         primary.title = action
-        primary.keyEquivalent = busy ? "" : "\r"
+        // A background result can arrive while the user presses Return.
+        // Installation always requires an explicit action.
+        primary.keyEquivalent = busy || release != nil ? "" : "\r"
         primary.isEnabled = !busy
         source.isEnabled = !busy
         window?.standardWindowButton(.closeButton)?.isEnabled = !installing
@@ -175,6 +228,7 @@ final class AppUpdater: NSObject, NSWindowDelegate {
     }
 
     @objc private func performAction() {
+        if checkingInBackground { show(); return }
         if let installTask {
             installTask.cancel()
             primary.isEnabled = false
@@ -182,50 +236,81 @@ final class AppUpdater: NSObject, NSWindowDelegate {
             return
         }
         guard !busy else { return }
-        if let release, let checkedChannel { install(release, from: checkedChannel) }
-        else { check() }
+        if let release, let checkedChannel {
+            if needsReview {
+                needsReview = false
+                display(title: "发现新版本 " + release.version, detail: release.notes, action: "安装并重新打开")
+            } else { install(release, from: checkedChannel) }
+        } else { check() }
     }
 
     private func check(inBackground: Bool = false) {
         guard !busy else { return }
+        automaticTimer?.invalidate()
+        schedule.begin(at: Date())
         busy = true
         checkingInBackground = inBackground
-        release = nil
-        checkedChannel = nil
         progress.isIndeterminate = true
         let address = channel
         if !inBackground {
+            canResume = false
+            release = nil
+            checkedChannel = nil
             refreshSourceLabel()
             display(title: "正在检查更新…", detail: "正在读取发布说明并验证签名。", action: "检查中")
         }
         Task { [self] in
             do {
                 let latest = try await CaperUpdateFiles.check(channel: address)
-                busy = false
-                if checkingInBackground {
-                    checkingInBackground = false
-                    guard latest.build > build, latest.build != lastOfferedBuild else { return }
-                    if window == nil { makeWindow() }
-                    window?.orderFrontRegardless()
-                }
+                let background = finishCheck(success: true)
                 if latest.build > build {
-                    lastOfferedBuild = latest.build
+                    onAvailableVersion?(latest.version)
+                    let alreadyOpen = window?.isVisible == true
+                    if background && release?.build == latest.build && checkedChannel == address &&
+                       release?.sha256 == latest.sha256 && release?.archive == latest.archive {
+                        return // Preserve a paused download and the previous notes.
+                    }
+                    canResume = false
+                    release = nil
+                    checkedChannel = nil
+                    // A closed window must not pin the menu to an old offer.
+                    // Keep the badge and fetch fresh details on the next click.
+                    guard alreadyOpen || (background && lastOfferedBuild != latest.build) else { return }
+                    if window == nil { makeWindow() }
+                    if !alreadyOpen { window?.orderFrontRegardless() }
+                    if window?.isVisible == true { lastOfferedBuild = latest.build }
                     release = latest
                     checkedChannel = address
-                    display(title: "发现新版本 " + latest.version, detail: latest.notes, action: "安装并重新打开")
+                    needsReview = background && alreadyOpen
+                    display(title: "发现新版本 " + latest.version, detail: detailWithReceipt(latest.notes),
+                            action: needsReview ? "查看新版…" : "安装并重新打开")
                 } else {
+                    canResume = false
+                    release = nil
+                    checkedChannel = nil
+                    lastOfferedBuild = nil
+                    onAvailableVersion?(nil)
+                    guard !background || window?.isVisible == true else { return }
+                    let details = latest.build == build ? latest.notes : "更新源中的版本是 " + latest.version + "。"
                     display(title: latest.build == build ? "已是最新版本" : "已安装更新的版本",
-                            detail: latest.build == build ? latest.notes : "更新源中的版本是 " + latest.version + "。", action: "重新检查")
+                            detail: detailWithReceipt(details), action: "重新检查")
                 }
             } catch {
-                busy = false
-                if checkingInBackground {
-                    checkingInBackground = false
-                    return
-                }
-                display(title: "暂时无法检查更新", detail: error.localizedDescription, action: "重新检查")
+                let background = finishCheck(success: false)
+                guard !background || (window?.isVisible == true && release == nil) else { return }
+                let details = error.localizedDescription + "\n\n稍后会自动重试，也可以手动重新检查。"
+                display(title: "暂时无法检查更新", detail: detailWithReceipt(details), action: "重新检查")
             }
         }
+    }
+
+    private func finishCheck(success: Bool) -> Bool {
+        let background = checkingInBackground
+        checkingInBackground = false
+        busy = false
+        schedule.finish(success: success, at: Date())
+        armTimer()
+        return background
     }
 
     private func showDownload(_ update: CaperDownloadProgress) {
@@ -265,6 +350,7 @@ final class AppUpdater: NSObject, NSWindowDelegate {
     private func install(_ version: CaperRelease, from address: URL) {
         busy = true
         installing = true
+        canResume = false
         progress.isIndeterminate = true
         display(title: "准备更新至 " + version.version, detail: "正在取得并校验更新包。完成后应用会重新打开。", action: "正在安装")
         installTask = Task { [self] in
@@ -284,10 +370,12 @@ final class AppUpdater: NSObject, NSWindowDelegate {
                 busy = false
                 installing = false
                 if Task.isCancelled {
+                    canResume = true
                     display(title: "已暂停下载", detail: "点「继续下载」可以接着下载这个版本。", action: "继续下载")
                     return
                 }
                 if error is URLError {
+                    canResume = true
                     display(title: "网络连接中断", detail: error.localizedDescription + "\n\n已收到的部分会保留，网络恢复后可以重试。", action: "重试下载")
                     return
                 }
@@ -322,15 +410,23 @@ final class AppUpdater: NSObject, NSWindowDelegate {
             } else if let url = CaperRelease.remoteURL(text) {
                 UserDefaults.standard.set(url.absoluteString, forKey: self.sourceKey)
             } else {
+                self.canResume = false
                 self.release = nil
                 self.checkedChannel = nil
                 self.display(title: "更新地址无效", detail: "请使用以 https:// 开头、指向更新清单的完整网址。", action: "重新检查")
                 return
             }
+            self.lastOfferedBuild = nil
+            self.onAvailableVersion?(nil)
             self.check()
         }
     }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool { !installing }
-    func windowWillClose(_ notification: Notification) { release = nil; checkedChannel = nil }
+    func windowWillClose(_ notification: Notification) {
+        if !canResume {
+            release = nil
+            checkedChannel = nil
+        }
+    }
 }
