@@ -1,5 +1,22 @@
 import Foundation
 
+/// Keep the current window's quiet time even when a keystroke briefly
+/// takes the cat back to the desk. Only automatic stories lengthen the rest.
+struct WindowStoryPace {
+    private var rest: TimeInterval = 0
+    private var earliestStart = -TimeInterval.infinity
+
+    func onArrival(at now: TimeInterval) -> TimeInterval {
+        max(now + 5, earliestStart)
+    }
+
+    mutating func afterShow(endingAt end: TimeInterval, automatic: Bool) -> TimeInterval {
+        if automatic { rest = min(120, rest + 30) }
+        earliestStart = end + max(30, rest)
+        return earliestStart
+    }
+}
+
 /// Each pose is a frame of the same companion, sampled by the desktop timer.
 struct PlushPlate: Equatable {
     enum Pose: Int {

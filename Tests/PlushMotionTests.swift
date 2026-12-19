@@ -114,6 +114,21 @@ struct PlushMotionTests {
                 prev = current
             }
         }
-        print("Desktop, paws, tempo, panting, mouse, travel and window tests passed.")
+        // The same window keeps its rest period across trips to the keyboard.
+        var pace = WindowStoryPace()
+        precondition(pace.onArrival(at: 10) == 15)
+        var end: TimeInterval = 20
+        for gap: TimeInterval in [30, 60, 90, 120, 120] {
+            let next = pace.afterShow(endingAt: end, automatic: true)
+            precondition(next == end + gap)
+            precondition(pace.onArrival(at: end + 3.2) == next)
+            precondition(pace.onArrival(at: next + 1) == next + 6)
+            end = next + 5
+        }
+        // A requested performance leaves the automatic count alone.
+        pace = WindowStoryPace()
+        precondition(pace.afterShow(endingAt: 18, automatic: false) == 48)
+        precondition(pace.afterShow(endingAt: 53, automatic: true) == 83)
+        print("Desktop, paws, tempo, panting, mouse, travel, window and story pacing tests passed.")
     }
 }

@@ -518,7 +518,7 @@ final class PetApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDel
         cancelDemo()
         if view.perched || view.walkPhase != nil { placement.returnToDesk() }
         view.clearKeyFeedback()
-        view.noteTyping(at: ProcessInfo.processInfo.systemUptime)
+        view.noteTyping(at: ProcessInfo.processInfo.systemUptime, demo: true)
         panel.orderFrontRegardless()
         checkPermission()
         let notes: [(String, Int?, Bool)] = [("A", 0, false), ("J", 9, true), ("F", 5, false), ("↵", nil, true)]

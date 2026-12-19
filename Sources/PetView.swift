@@ -54,7 +54,7 @@ final class PetView: NSView {
     private var decks: [RascalVignette.Trigger: [RascalVignette.Kind]] = [:]
     private var lastStory: RascalVignette.Kind?
     private static let deskQuiet: TimeInterval = 10
-    private static let windowQuiet: TimeInterval = 5
+    private var windowPace = WindowStoryPace()
     private var nextStory = ProcessInfo.processInfo.systemUptime + PetView.deskQuiet
     private var pageTurn: CGFloat = 0
     private var lastPageTurn = -TimeInterval.infinity
@@ -67,8 +67,11 @@ final class PetView: NSView {
             clearKeyFeedback()
             perchedSince = ProcessInfo.processInfo.systemUptime
             lastPageTurn = -.infinity
-            nextStory = perchedSince + (perched ? Self.windowQuiet : Self.deskQuiet)
         }
+    }
+    func resetReadingPace(at now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
+        windowPace = WindowStoryPace()
+        if perched { nextStory = windowPace.onArrival(at: now) }
     }
     var walkPhase: CGFloat? {
         didSet {
@@ -85,6 +88,8 @@ final class PetView: NSView {
     private var lastRightPress = -TimeInterval.infinity
     private var lastKeyPress = -TimeInterval.infinity
     private(set) var lastTyping = -TimeInterval.infinity
+    private enum TypingPause { case ordinary, burst, demo }
+    private var typingPause: TypingPause = .ordinary
     private var keyIndex: Int?
     private var leftKey: Int?
     private var rightKey: Int?
@@ -143,9 +148,10 @@ final class PetView: NSView {
         needsDisplay = true
     }
 
-    func noteTyping(at now: TimeInterval) {
+    func noteTyping(at now: TimeInterval, demo: Bool = false) {
         if perched || walkPhase != nil { onReturnToDesk?() }
         lastTyping = now
+        typingPause = demo ? .demo : .ordinary
     }
 
     func press(_ label: String, keyCode: Int?, rightHand: Bool, at now: TimeInterval,
@@ -167,10 +173,15 @@ final class PetView: NSView {
             if character == .rascal && affection.isActive { affection.reset() }
             let canDeal = mahjong && !moving && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
             deskScene.keyDown(isReturn: code == 36 || code == 76, mahjong: canDeal, at: now)
-        } else if !perched { lastTyping = now }
+        } else if !perched { noteTyping(at: now, demo: true) }
         let canHurry = typingStroke && !moving && combo == nil && deskScene.frame(at: now) == nil
             && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         tapPaw(keyIndex: code, rightHand: rightHand, at: now, countsTowardTempo: canHurry)
+        if physical && typingStroke && plush.recovering(at: now) {
+            // Sample the burst here. A small mouse movement can cancel the
+            // panting pose, but should not cut short a pause to think.
+            typingPause = .burst
+        }
         let catchingBreath = tempo.takesPriority(at: now)
         if catchingBreath {
             echo.cancel()
@@ -233,6 +244,7 @@ final class PetView: NSView {
         rightKey = nil
         lastKeyPress = -.infinity
         lastTyping = -.infinity
+        typingPause = .ordinary
         lastLeftPress = -.infinity
         lastRightPress = -.infinity
         needsDisplay = true
@@ -242,7 +254,8 @@ final class PetView: NSView {
         vignette = nil
         pendingSwipe = nil
         swipeStart = -.infinity
-        nextStory = ProcessInfo.processInfo.systemUptime + Self.deskQuiet
+        let now = ProcessInfo.processInfo.systemUptime
+        nextStory = perched ? windowPace.onArrival(at: now) : now + Self.deskQuiet
         tempo = TypingTempo()
         plush = PlushMotion()
         deskPlate = PlushPlate(.desk, 22)
@@ -325,7 +338,7 @@ final class PetView: NSView {
         case .echo: echo.startDemo(at: now)
         case .petting:
             // The first frame has zero elapsed time, before the touch ramps up.
-            noteTyping(at: now)
+            noteTyping(at: now, demo: true)
             affection.previewTouch(character: actor, at: now)
         case .bubble:
             // A preview is explicitly requested, even when ordinary key labels are hidden.
@@ -342,9 +355,12 @@ final class PetView: NSView {
         tempo.takesPriority(at: now) || now - lastKeyPress < 1.2 || now - wheel.lastInput < 0.7
     }
 
-    func readyToRead(at now: TimeInterval) -> Bool {
-        // An explicitly requested desk performance gets to finish first.
-        now - lastTyping >= 1.5 && (vignette == nil || automaticStory) &&
+    func readyToRead(at now: TimeInterval, pageTurn: Bool = false) -> Bool {
+        // A confirmed page turn can skip the typing pause, but never
+        // interrupt a performance the user explicitly requested.
+        let pause = typingPause == .burst ? 3.2 : 1.5
+        return ((pageTurn && typingPause != .demo) || now >= lastTyping + pause) &&
+        (vignette == nil || automaticStory) && combo == nil &&
         previewActor == nil && deskScene.frame(at: now) == nil && !echo.isPlaying && !affection.isActive
     }
 
@@ -357,11 +373,12 @@ final class PetView: NSView {
         vignette = story
         automaticStory = automatic
         lastStory = kind
-        nextStory = story.endsAt + Double.random(in: perched ? 7...13 : 10...18)
+        nextStory = perched ? windowPace.afterShow(endingAt: story.endsAt, automatic: automatic)
+                            : story.endsAt + Double.random(in: 10...18)
         needsDisplay = true
     }
 
-    private func nextVignette(_ trigger: RascalVignette.Trigger, at now: TimeInterval) {
+    private func nextVignette(_ trigger: RascalVignette.Trigger, at now: TimeInterval, automatic: Bool = false) {
         var deck = decks[trigger] ?? []
         if deck.isEmpty {
             // Click tricks can also surprise the user at the desk. The
@@ -373,7 +390,7 @@ final class PetView: NSView {
         if deck.count > 1, deck.last == lastStory { deck.swapAt(0, deck.count - 1) }
         guard let kind = deck.popLast() else { return }
         decks[trigger] = deck
-        playVignette(kind, at: now, automatic: trigger == .idle)
+        playVignette(kind, at: now, automatic: automatic)
     }
 
     private func updatePlay(cursor: CGPoint, eyes: CGPoint, at now: TimeInterval) {
@@ -396,7 +413,7 @@ final class PetView: NSView {
             }
             if now - lastPageTurn < 0.9 { needsDisplay = true }
             if !reduced && now >= nextStory && !isTrackingPetPointer {
-                nextVignette(.reading, at: now)
+                nextVignette(.reading, at: now, automatic: true)
             }
             return
         }
@@ -421,7 +438,7 @@ final class PetView: NSView {
         }
         if affection.isPetting { echo.cancel() }
         if actor == .rascal && !reduced && now >= nextStory && !inReach && !isBusyForTravel(at: now) {
-            nextVignette(.idle, at: now)
+            nextVignette(.idle, at: now, automatic: true)
             return
         }
         if let beat = echo.nextTap(at: now) {

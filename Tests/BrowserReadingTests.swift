@@ -47,7 +47,8 @@ struct BrowserReadingTests {
                                           "Width": frame.width, "Height": frame.height]]
         }
         func first(_ rows: [[String: Any]]) -> BrowserWindow? {
-            BrowserWindow.firstVisible(in: rows, owners: [2, 3], top: screen.maxY, screens: [screen])
+            BrowserWindow.firstVisible(in: rows, owners: [2, 3], top: screen.maxY, screens: [screen],
+                                       pointer: cursor)
         }
         let otherApp = row(1, 40, screen)
         let popup = row(2, 41, screen, layer: 12)
@@ -56,6 +57,11 @@ struct BrowserReadingTests {
         let tab = row(2, 1, page.frame)
         let second = row(3, 2, screen)
         precondition(first([otherApp, popup, outside, tiny]) == nil)
+        precondition(first([otherApp, tab])?.acceptsPageTurn == false)
+        precondition(first([tab, otherApp])?.acceptsPageTurn == true)
+        cursor = CGPoint(x: screen.minX + 2, y: screen.minY + 2)
+        precondition(first([tab])?.acceptsPageTurn == false)
+        cursor = CGPoint(x: screen.midX, y: screen.midY)
         current = first([otherApp, popup, outside, tiny, tab, second])
         precondition(current?.id == 1 && current?.frame == page.frame)
         tick(0)

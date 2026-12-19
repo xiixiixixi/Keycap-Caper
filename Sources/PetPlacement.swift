@@ -33,31 +33,14 @@ enum PetShelf {
     }
 
     static func readingOrigin(window: CGRect, screens: [CGRect]) -> CGPoint? {
-        guard let screen = area(for: window, in: screens) else { return nil }
-        let shown = screen.intersection(window)
-        guard !shown.isNull, shown.width >= 180, shown.height >= 100 else { return nil }
-        let body = readingBody
-        let feetAtTop = window.maxY - pawLine
-        let rightCorner = shown.maxX - 16 - body.maxX
-        let origin: CGPoint
-        if feetAtTop + body.maxY <= screen.maxY {
-            origin = CGPoint(x: rightCorner, y: feetAtTop)
-        } else if window.maxX + body.width - 7 < screen.maxX {
-            origin = CGPoint(x: window.maxX - body.minX - 7, y: shown.minY + 24 - pawLine)
-        } else if window.minX - body.width + 7 > screen.minX {
-            origin = CGPoint(x: window.minX - body.maxX + 7, y: shown.minY + 24 - pawLine)
-        } else {
-            // A maximized browser leaves no space outside the frame. Settle
-            // against its bottom edge, away from the tab and address bars.
-            origin = CGPoint(x: rightCorner, y: shown.minY + 10 - pawLine)
-        }
-        return clamp(origin, body: body, to: screen)
+        readingOrigin(window: window, screens: screens, corner: nil)
     }
 }
 
 struct BrowserWindow {
     let id: CGWindowID
     let frame: CGRect
+    var acceptsPageTurn = true
 
     private static let browsers: Set<String> = [
         "com.apple.safari", "com.apple.safaritechnologypreview", "com.google.chrome",
@@ -82,23 +65,32 @@ struct BrowserWindow {
         guard !owners.isEmpty, let main = NSScreen.screens.first,
               let rows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements],
                                                     kCGNullWindowID) as? [[String: Any]] else { return nil }
-        return firstVisible(in: rows, owners: owners, top: main.frame.maxY, screens: NSScreen.screens.map(\.visibleFrame))
+        return firstVisible(in: rows, owners: owners, top: main.frame.maxY,
+                            screens: NSScreen.screens.map(\.visibleFrame), pointer: NSEvent.mouseLocation)
     }
 
     static func firstVisible(in rows: [[String: Any]], owners: Set<pid_t>, top: CGFloat,
-                             screens: [CGRect]) -> BrowserWindow? {
+                             screens: [CGRect], pointer: CGPoint) -> BrowserWindow? {
         // Just geometry, ownership and stacking, with no screen capture or AX access.
+        var covered = false
         for row in rows {
-            guard let owner = row[kCGWindowOwnerPID as String] as? pid_t, owners.contains(owner),
-                  row[kCGWindowLayer as String] as? Int == 0,
+            guard row[kCGWindowLayer as String] as? Int == 0,
                   (row[kCGWindowAlpha as String] as? Double ?? 1) > 0.05,
-                  let number = row[kCGWindowNumber as String] as? CGWindowID,
                   let bounds = row[kCGWindowBounds as String] as? [String: CGFloat],
                   let x = bounds["X"], let y = bounds["Y"], let w = bounds["Width"], let h = bounds["Height"],
-                  w >= 220, h >= 140 else { continue }
+                  w > 0, h > 0 else { continue }
             let frame = CGRect(x: x, y: top - y - h, width: w, height: h)
-            guard PetShelf.readingOrigin(window: frame, screens: screens) != nil else { continue }
-            return BrowserWindow(id: number, frame: frame)
+            // Still accompany a background browser, but a wheel gesture over
+            // another window must not pull the cat away from the keyboard early.
+            let hit = frame.contains(pointer)
+            guard w >= 220, h >= 140,
+                  let owner = row[kCGWindowOwnerPID as String] as? pid_t, owners.contains(owner),
+                  let number = row[kCGWindowNumber as String] as? CGWindowID,
+                  PetShelf.readingOrigin(window: frame, screens: screens) != nil else {
+                covered = covered || hit
+                continue
+            }
+            return BrowserWindow(id: number, frame: frame, acceptsPageTurn: hit && !covered)
         }
         return nil
     }
@@ -118,6 +110,11 @@ final class PetPlacement {
     private var deskBeforeReading: CGPoint?
     private var deskBeforeBox: CGPoint?
     private var readingSpot: CGPoint?
+    private var readingWindow: BrowserWindow?
+    // Temporary choices follow window IDs, never a page URL or a saved desk position.
+    private enum WindowChoice { case corner(ReadingCorner), desk }
+    private var choices: [CGWindowID: WindowChoice] = [:]
+    private var draggedFrom: (id: CGWindowID, desk: CGPoint)?
     private var nextBrowserProbe: TimeInterval = 0
     private var waitUntil: TimeInterval = 0
     private var invitationUntil: TimeInterval?
@@ -167,6 +164,7 @@ final class PetPlacement {
 
     func resetToCorner() {
         deskBeforeBox = nil
+        if let window = readingWindow { choices[window.id] = nil }
         leaveCurrentBrowser()
         defaults.removeObject(forKey: originKey)
         corner()
@@ -176,7 +174,11 @@ final class PetPlacement {
         let enable = !followsBrowser
         defaults.set(enable, forKey: readingKey)
         if enable { readNow() }
-        else { returnToDesk() }
+        else {
+            readingWindow = nil
+            view.resetReadingPace()
+            returnToDesk()
+        }
     }
 
     func toggleWalks() {
@@ -237,6 +239,9 @@ final class PetPlacement {
         stopWalk(forDrag: true)
         dragging = true
         invitationUntil = nil
+        if view.perched, let window = readingWindow, let desk = deskBeforeReading {
+            draggedFrom = (window.id, desk)
+        }
         resetBrowser()
         // Keep the compact pose under the hand until the drag finishes.
         deskBeforeReading = nil
@@ -244,6 +249,27 @@ final class PetPlacement {
 
     func dragEnded() {
         dragging = false
+        defer { draggedFrom = nil }
+        if let source = draggedFrom, let window = frontBrowser(), window.id == source.id {
+            // Bound session-only hints even if many different windows have been closed.
+            if choices.count >= 64, choices[source.id] == nil, let old = choices.keys.first {
+                choices.removeValue(forKey: old)
+            }
+            let areas = screens
+            if let corner = PetShelf.droppedCorner(origin: panel.frame.origin, window: window.frame, screens: areas),
+               let spot = PetShelf.readingOrigin(window: window.frame, screens: areas, corner: corner) {
+                choices[source.id] = .corner(corner)
+                deskBeforeReading = clampedDesk(source.desk)
+                readingWindow = window
+                readingSpot = spot
+                view.perched = true
+                place(at: spot)
+                return
+            }
+            // A deliberate drop away from both corners puts the desk here.
+            // Don't undo it ten seconds later in this same window.
+            choices[source.id] = .desk
+        }
         view.perched = false
         moveDesk(to: panel.frame.origin)
         defaults.set(NSStringFromPoint(panel.frame.origin), forKey: originKey)
@@ -311,7 +337,19 @@ final class PetPlacement {
     }
 
     private func probeBrowser(at time: TimeInterval) {
-        readingSpot = frontBrowser().flatMap { PetShelf.readingOrigin(window: $0.frame, screens: screens) }
+        let window = frontBrowser()
+        if readingWindow?.id != window?.id { view.resetReadingPace(at: time) }
+        readingWindow = window
+        readingSpot = window.flatMap { page -> CGPoint? in
+            if case .desk = choices[page.id] {
+                guard invitationUntil != nil else { return nil }
+                choices[page.id] = nil
+            }
+            if case .corner(let corner) = choices[page.id] {
+                return PetShelf.readingOrigin(window: page.frame, screens: screens, corner: corner)
+            }
+            return PetShelf.readingOrigin(window: page.frame, screens: screens)
+        }
         nextBrowserProbe = time + (readingSpot == nil ? 0.5 : 0.2)
     }
 
@@ -352,7 +390,9 @@ final class PetPlacement {
             return
         }
         if !view.perched {
-            guard invited || (time >= waitUntil && view.readyToRead(at: time)) else { return }
+            let pageTurn = scroll != nil && readingWindow?.acceptsPageTurn == true &&
+                readingWindow?.frame.contains(pointer()) == true
+            guard invited || (time >= waitUntil && view.readyToRead(at: time, pageTurn: pageTurn)) else { return }
             restoreBoxDesk()
             deskBeforeReading = panel.frame.origin
             view.perched = true
